@@ -39,8 +39,13 @@ def test_simulation_config_defaults_and_backward_compat(repo_root: Path, tmp_pat
     assert cfg.simulation.right_max_steer_deg == pytest.approx(22.0)
     assert cfg.simulation.left_max_steer_deg == pytest.approx(13.7)
     assert cfg.simulation.wheelbase_m == pytest.approx(0.040)
+    assert cfg.simulation.max_speed_mps == pytest.approx(0.308)
+    assert cfg.simulation.ref_throttle_byte == 155
+    assert cfg.simulation.latency_frames == 2
+    assert cfg.steering.center_byte == 113
     assert cfg.steering.min_byte == 53
     assert cfg.steering.max_byte == 198
+    assert cfg.throttle.max_effective_byte == 155
     assert cfg.simulation.right_max_steer_deg > cfg.simulation.left_max_steer_deg
 
     # Omitting 'simulation:' section stays fully backward compatible.
@@ -139,10 +144,14 @@ def test_physics_deadzone_asymmetry_and_latency(default_config: AppConfig) -> No
     # Deadzone floor.
     assert phys.step(ControlCommand(wheel=50.0, speed=1.0), 0.04).speed_mps == pytest.approx(0.0)
 
-    # Forward motion.
+    # Forward motion calibrated to empirical floor speed (byte 155 -> ~0.308 m/s).
     st_fwd = phys.step(ControlCommand(wheel=50.0, speed=100.0), 0.1)
     assert st_fwd.x_m > 0.5
+    assert 0.303 <= st_fwd.speed_mps <= 0.313
+    assert st_fwd.speed_mps == pytest.approx(0.308, abs=0.002)
     assert st_fwd.yaw_rad == pytest.approx(0.0, abs=1e-6)
+    st_mid = phys.step(ControlCommand(wheel=50.0, speed=50.0), 0.1)
+    assert 0.0 < st_mid.speed_mps < st_fwd.speed_mps
 
     # Asymmetric steering: right sharper than left using mechanical byte stops [53, 198].
     sym_steer = replace(default_config.steering, center_byte=128, min_byte=53, max_byte=198, left_max_offset=120, right_max_offset=120)
@@ -184,13 +193,13 @@ def test_direction_cw_vs_ccw_and_non_stopping_multi_lap(default_config: AppConfi
     _, _, yaw_cw = cw.start_pose()
     assert abs(abs((yaw_ccw - yaw_cw + math.pi) % (2 * math.pi) - math.pi) - math.pi) < 0.05
 
-    # Run 22s (target_laps=0): must NOT stop at 1 lap (completes >1 lap on dark_mat).
+    # Run 22s (target_laps=0, CW): must NOT stop at 1 lap (completes >1 lap on dark_mat).
     sim_cfg = replace(default_config.simulation, duration_s=22.0, target_laps=0, stop_on_offtrack=False)
     detector = LaneDetector(default_config.perception, profile_name="dark_mat_white_dash")
     controller = PidSpeedController(default_config.control)
     renderer = OverlayRenderer(default_config.overlay)
     pipeline = AutonomousPipeline(detector, controller, renderer)
-    with SimulatorBackend(default_config, track_name="dark_mat", sim_cfg=sim_cfg, seed=0) as backend:
+    with SimulatorBackend(default_config, track_name="dark_mat", direction="cw", sim_cfg=sim_cfg, seed=0) as backend:
         summary = pipeline.run(backend, source_path="sim://dark_mat")
         rep = backend.build_report(pipeline_summary=summary, wall_time_s=1.0)
     assert rep.sim_time_s >= 21.9

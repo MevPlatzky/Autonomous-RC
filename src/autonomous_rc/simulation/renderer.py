@@ -100,6 +100,7 @@ class PerspectiveCameraRenderer:
             self._map_x, self._map_y = self._build_barrel_lut()
 
         self._shadow_cache: tuple[tuple[float, float], np.ndarray] | None = None
+        self._noise_pool: tuple[float, list[np.ndarray]] | None = None
 
     @property
     def horizon_row(self) -> int:
@@ -146,6 +147,21 @@ class PerspectiveCameraRenderer:
         bb_h = max(4, wall_h // 9)
         wall[wall_h - bb_h :, :] = np.array((74, 80, 88), dtype=np.uint8)
         return wall
+
+    def _get_noise_frame(self, noise_std: float, rng: np.random.Generator) -> np.ndarray:
+        if self._noise_pool is None or abs(self._noise_pool[0] - noise_std) > 1e-4:
+            pool_rng = np.random.default_rng(12345)
+            pool = [
+                np.clip(
+                    np.round(pool_rng.normal(0.0, noise_std, size=(self.height, self.width, 3))),
+                    -32.0,
+                    32.0,
+                ).astype(np.int16)
+                for _ in range(8)
+            ]
+            self._noise_pool = (noise_std, pool)
+        idx = int(rng.integers(0, len(self._noise_pool[1])))
+        return self._noise_pool[1][idx]
 
     def _get_shadow_mask(self, lighting: LightingProfile) -> np.ndarray | None:
         if lighting.shadow_strength <= 1e-4:
@@ -240,8 +256,7 @@ class PerspectiveCameraRenderer:
                 if shadow is not None:
                     arr *= shadow
                 if lighting.noise_std > 1e-3 and rng is not None:
-                    noise = rng.normal(0.0, lighting.noise_std, size=arr.shape).astype(np.float32)
-                    arr += noise
+                    arr += self._get_noise_frame(lighting.noise_std, rng)
                 frame = np.clip(arr, 0.0, 255.0).astype(np.uint8)
 
         return frame

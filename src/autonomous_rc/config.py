@@ -177,11 +177,12 @@ class SimulationConfig:
     camera_hfov_deg: float = 105.0
     barrel_k1: float = -0.10
     wheelbase_m: float = 0.040
-    max_speed_mps: float = 0.34
+    max_speed_mps: float = 0.308
+    ref_throttle_byte: int = 155
     left_max_steer_deg: float = 13.7
     right_max_steer_deg: float = 22.0
     throttle_response_tau_s: float = 0.08
-    latency_frames: int = 1
+    latency_frames: int = 2
     frame_drop_prob: float = 0.0
     brightness_jitter: float = 0.12
     contrast_jitter: float = 0.08
@@ -866,6 +867,10 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
     if max_speed_mps <= 0.0:
         raise ValueError("'simulation.max_speed_mps' must be > 0")
 
+    ref_throttle_byte = _int("ref_throttle_byte", defaults.ref_throttle_byte)
+    if not (129 <= ref_throttle_byte <= 255):
+        raise ValueError("'simulation.ref_throttle_byte' must be in range 129..255")
+
     left_max_steer_deg = _float("left_max_steer_deg", defaults.left_max_steer_deg)
     right_max_steer_deg = _float("right_max_steer_deg", defaults.right_max_steer_deg)
     if not (1.0 <= left_max_steer_deg <= 60.0):
@@ -918,6 +923,7 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
         barrel_k1=barrel_k1,
         wheelbase_m=wheelbase_m,
         max_speed_mps=max_speed_mps,
+        ref_throttle_byte=ref_throttle_byte,
         left_max_steer_deg=left_max_steer_deg,
         right_max_steer_deg=right_max_steer_deg,
         throttle_response_tau_s=throttle_response_tau_s,

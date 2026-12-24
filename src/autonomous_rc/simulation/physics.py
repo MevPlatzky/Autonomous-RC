@@ -69,7 +69,10 @@ class BicycleCarPhysics:
         )
 
     def _map_speed_mps(self, speed_pct: float) -> float:
-        """Mirror protocol.py throttle byte mapping including deadzone floor."""
+        """Mirror protocol.py throttle byte mapping calibrated to empirical floor speed.
+
+        Linear from min_effective_byte (deadzone) to ref_throttle_byte (max_speed_mps).
+        """
         clamped = max(0.0, min(100.0, float(speed_pct)))
         if clamped <= 0.0:
             return 0.0
@@ -79,9 +82,10 @@ class BicycleCarPhysics:
         raw_byte = int(round(cfg.stop_byte + min_off + (clamped / 100.0) * (max_off - min_off)))
         if raw_byte <= cfg.min_effective_byte:
             return 0.0
-        span = max(1, cfg.max_effective_byte - cfg.min_effective_byte)
-        frac = min(1.0, (raw_byte - cfg.min_effective_byte) / float(span))
-        return frac * self._sim.max_speed_mps
+        ref_span = max(1, self._sim.ref_throttle_byte - cfg.min_effective_byte)
+        frac = (raw_byte - cfg.min_effective_byte) / float(ref_span)
+        v = frac * self._sim.max_speed_mps
+        return max(0.0, min(self._sim.max_speed_mps * 1.25, v))
 
     def _map_steer_rad(self, wheel_pct: float) -> float:
         """Map canonical wheel [0, 100] -> raw byte around center_byte -> physical angle (rad)."""

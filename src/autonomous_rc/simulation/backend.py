@@ -64,6 +64,7 @@ class EpisodeReport:
     coasting_pct: float | None = None
     lost_pct: float | None = None
     detection_rate_pct: float | None = None
+    avg_speed_mps: float = 0.0
     wall_time_s: float = 0.0
     wall_fps: float = 0.0
     realtime_factor: float = 0.0
@@ -82,16 +83,22 @@ def compute_episode_score(
     off_track_frames: int,
     steering_zigzag: float,
     lane_half_width_m: float,
+    off_track_seconds: float = 0.0,
+    failure_reason: str | None = None,
+    lost_pct: float = 0.0,
 ) -> float:
-    """Compute a higher-is-better benchmark score rewarding fast, clean, smooth laps."""
-    score = 100.0 * progress_laps
-    if laps_completed >= 1 and first_lap_time_s is not None and first_lap_time_s < 60.0:
-        score += 50.0 + (60.0 - first_lap_time_s) * 1.0
+    """Competition reward: maximize 60s laps/progress while heavily penalizing off-track exits."""
+    score = 220.0 * progress_laps + 40.0 * laps_completed
+    if off_track_events == 0 and failure_reason is None and progress_laps >= 0.4:
+        score += 150.0
     cte_norm = mean_cte_m / max(lane_half_width_m, 1e-3)
-    score -= 35.0 * cte_norm
-    score -= 25.0 * off_track_events
-    score -= 0.25 * off_track_frames
-    score -= 1.2 * steering_zigzag
+    score -= 80.0 * off_track_events
+    score -= 25.0 * off_track_seconds
+    if failure_reason == "left_world":
+        score -= 200.0
+    score -= 30.0 * cte_norm
+    score -= 0.5 * steering_zigzag
+    score -= 0.6 * lost_pct
     return float(score)
 
 
@@ -439,6 +446,12 @@ class SimulatorBackend(CarBackend):
         passed = bool(first_lap is not None and first_lap < 60.0 and self._off_track_events == 0)
         mean_cte = sum(self._cte_samples) / len(self._cte_samples) if self._cte_samples else 0.0
         zigzag = sum(self._wheel_deltas) / len(self._wheel_deltas) if self._wheel_deltas else 0.0
+        t_pct = c_pct = l_pct = None
+        if pipeline_summary is not None and pipeline_summary.total_frames > 0:
+            tot = float(pipeline_summary.total_frames)
+            t_pct = round(pipeline_summary.tracked_frames / tot * 100.0, 1)
+            c_pct = round(pipeline_summary.coasting_frames / tot * 100.0, 1)
+            l_pct = round(pipeline_summary.lost_frames / tot * 100.0, 1)
         score = compute_episode_score(
             progress_laps=progress_laps,
             laps_completed=self._laps_completed,
@@ -448,7 +461,11 @@ class SimulatorBackend(CarBackend):
             off_track_frames=self._off_track_frames,
             steering_zigzag=zigzag,
             lane_half_width_m=self._track.lane_half_width_m,
+            off_track_seconds=self._off_track_seconds,
+            failure_reason=self._failure_reason,
+            lost_pct=l_pct or 0.0,
         )
+        avg_speed_mps = self._distance_m / max(self._sim_time_s, 1e-6) if self._sim_time_s > 0.0 else 0.0
         wt = max(wall_time_s, 1e-6) if wall_time_s > 0.0 else 0.0
         wall_fps = (self._frame_idx / wt) if wt > 0.0 else 0.0
         rt_factor = (self._sim_time_s / wt) if wt > 0.0 else 0.0
@@ -458,12 +475,6 @@ class SimulatorBackend(CarBackend):
             else self._track.default_profile
         )
         det_pct = pipeline_summary.detection_rate_pct if pipeline_summary is not None else None
-        t_pct = c_pct = l_pct = None
-        if pipeline_summary is not None and pipeline_summary.total_frames > 0:
-            tot = float(pipeline_summary.total_frames)
-            t_pct = round(pipeline_summary.tracked_frames / tot * 100.0, 1)
-            c_pct = round(pipeline_summary.coasting_frames / tot * 100.0, 1)
-            l_pct = round(pipeline_summary.lost_frames / tot * 100.0, 1)
 
         return EpisodeReport(
             track=self._track.name,
@@ -493,6 +504,7 @@ class SimulatorBackend(CarBackend):
             coasting_pct=c_pct,
             lost_pct=l_pct,
             detection_rate_pct=round(det_pct, 2) if det_pct is not None else None,
+            avg_speed_mps=round(avg_speed_mps, 3),
             wall_time_s=round(wall_time_s, 3),
             wall_fps=round(wall_fps, 1),
             realtime_factor=round(rt_factor, 2),
