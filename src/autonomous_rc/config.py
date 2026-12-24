@@ -160,6 +160,34 @@ class RecorderConfig:
 
 
 @dataclass(frozen=True)
+class SimulationConfig:
+    default_track: str = "white_board"
+    width: int = 640
+    height: int = 360
+    fps: float = 25.3
+    max_episode_time_s: float = 60.0
+    target_laps: int = 1
+    terminate_on_off_track: bool = False
+    camera_height_m: float = 0.052
+    camera_pitch_deg: float = 2.5
+    camera_hfov_deg: float = 105.0
+    barrel_k1: float = -0.10
+    wheelbase_m: float = 0.075
+    max_speed_mps: float = 0.34
+    left_max_steer_deg: float = 28.0
+    right_max_steer_deg: float = 33.0
+    throttle_response_tau_s: float = 0.08
+    latency_frames: int = 1
+    frame_drop_prob: float = 0.0
+    brightness_jitter: float = 0.12
+    contrast_jitter: float = 0.08
+    shadow_strength: float = 0.15
+    noise_std: float = 4.0
+    start_lateral_jitter_m: float = 0.015
+    start_yaw_jitter_deg: float = 6.0
+
+
+@dataclass(frozen=True)
 class AppConfig:
     car: CarConfig
     protocol: ProtocolConfig
@@ -173,6 +201,7 @@ class AppConfig:
     control: ControlConfig
     overlay: OverlayConfig
     recorder: RecorderConfig
+    simulation: SimulationConfig = SimulationConfig()
 
 
 def _require_section(data: dict[str, Any], name: str) -> dict[str, Any]:
@@ -748,6 +777,141 @@ def _parse_recorder(raw: dict[str, Any]) -> RecorderConfig:
     )
 
 
+VALID_SIMULATION_TRACKS = frozenset({"white_board", "pink_board", "dark_mat"})
+
+
+def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
+    if "simulation" not in raw:
+        return SimulationConfig()
+    sec = _require_section(raw, "simulation")
+    defaults = SimulationConfig()
+
+    def _str(key: str, default: str) -> str:
+        return _require_non_empty_str(sec, key, "simulation") if key in sec else default
+
+    def _int(key: str, default: int) -> int:
+        return _require_int(sec, key, "simulation") if key in sec else default
+
+    def _float(key: str, default: float) -> float:
+        return _require_float(sec, key, "simulation") if key in sec else default
+
+    def _bool(key: str, default: bool) -> bool:
+        return _require_bool(sec, key, "simulation") if key in sec else default
+
+    default_track = _str("default_track", defaults.default_track)
+    if default_track not in VALID_SIMULATION_TRACKS:
+        allowed = ", ".join(sorted(VALID_SIMULATION_TRACKS))
+        raise ValueError(f"'simulation.default_track' must be one of: {allowed}")
+
+    width = _int("width", defaults.width)
+    height = _int("height", defaults.height)
+    if width < 160:
+        raise ValueError("'simulation.width' must be >= 160")
+    if height < 90:
+        raise ValueError("'simulation.height' must be >= 90")
+
+    fps = _float("fps", defaults.fps)
+    if fps <= 0.0:
+        raise ValueError("'simulation.fps' must be > 0")
+
+    max_episode_time_s = _float("max_episode_time_s", defaults.max_episode_time_s)
+    if max_episode_time_s <= 0.0:
+        raise ValueError("'simulation.max_episode_time_s' must be > 0")
+
+    target_laps = _int("target_laps", defaults.target_laps)
+    if target_laps < 0:
+        raise ValueError("'simulation.target_laps' must be >= 0")
+
+    terminate_on_off_track = _bool("terminate_on_off_track", defaults.terminate_on_off_track)
+
+    camera_height_m = _float("camera_height_m", defaults.camera_height_m)
+    if camera_height_m <= 0.0:
+        raise ValueError("'simulation.camera_height_m' must be > 0")
+
+    camera_pitch_deg = _float("camera_pitch_deg", defaults.camera_pitch_deg)
+    if not (-20.0 <= camera_pitch_deg <= 45.0):
+        raise ValueError("'simulation.camera_pitch_deg' must be in range [-20, 45]")
+
+    camera_hfov_deg = _float("camera_hfov_deg", defaults.camera_hfov_deg)
+    if not (30.0 <= camera_hfov_deg <= 160.0):
+        raise ValueError("'simulation.camera_hfov_deg' must be in range [30, 160]")
+
+    barrel_k1 = _float("barrel_k1", defaults.barrel_k1)
+    if not (-0.5 <= barrel_k1 <= 0.5):
+        raise ValueError("'simulation.barrel_k1' must be in range [-0.5, 0.5]")
+
+    wheelbase_m = _float("wheelbase_m", defaults.wheelbase_m)
+    if wheelbase_m <= 0.0:
+        raise ValueError("'simulation.wheelbase_m' must be > 0")
+
+    max_speed_mps = _float("max_speed_mps", defaults.max_speed_mps)
+    if max_speed_mps <= 0.0:
+        raise ValueError("'simulation.max_speed_mps' must be > 0")
+
+    left_max_steer_deg = _float("left_max_steer_deg", defaults.left_max_steer_deg)
+    right_max_steer_deg = _float("right_max_steer_deg", defaults.right_max_steer_deg)
+    if not (1.0 <= left_max_steer_deg <= 60.0):
+        raise ValueError("'simulation.left_max_steer_deg' must be in range [1, 60]")
+    if not (1.0 <= right_max_steer_deg <= 60.0):
+        raise ValueError("'simulation.right_max_steer_deg' must be in range [1, 60]")
+
+    throttle_response_tau_s = _float("throttle_response_tau_s", defaults.throttle_response_tau_s)
+    if throttle_response_tau_s < 0.0:
+        raise ValueError("'simulation.throttle_response_tau_s' must be >= 0")
+
+    latency_frames = _int("latency_frames", defaults.latency_frames)
+    if latency_frames < 0:
+        raise ValueError("'simulation.latency_frames' must be >= 0")
+
+    frame_drop_prob = _float("frame_drop_prob", defaults.frame_drop_prob)
+    if not (0.0 <= frame_drop_prob < 0.8):
+        raise ValueError("'simulation.frame_drop_prob' must be in range [0.0, 0.8)")
+
+    brightness_jitter = _float("brightness_jitter", defaults.brightness_jitter)
+    contrast_jitter = _float("contrast_jitter", defaults.contrast_jitter)
+    shadow_strength = _float("shadow_strength", defaults.shadow_strength)
+    noise_std = _float("noise_std", defaults.noise_std)
+    start_lateral_jitter_m = _float("start_lateral_jitter_m", defaults.start_lateral_jitter_m)
+    start_yaw_jitter_deg = _float("start_yaw_jitter_deg", defaults.start_yaw_jitter_deg)
+    for key, val in (
+        ("brightness_jitter", brightness_jitter),
+        ("contrast_jitter", contrast_jitter),
+        ("shadow_strength", shadow_strength),
+        ("noise_std", noise_std),
+        ("start_lateral_jitter_m", start_lateral_jitter_m),
+        ("start_yaw_jitter_deg", start_yaw_jitter_deg),
+    ):
+        if val < 0.0:
+            raise ValueError(f"'simulation.{key}' must be >= 0")
+
+    return SimulationConfig(
+        default_track=default_track,
+        width=width,
+        height=height,
+        fps=fps,
+        max_episode_time_s=max_episode_time_s,
+        target_laps=target_laps,
+        terminate_on_off_track=terminate_on_off_track,
+        camera_height_m=camera_height_m,
+        camera_pitch_deg=camera_pitch_deg,
+        camera_hfov_deg=camera_hfov_deg,
+        barrel_k1=barrel_k1,
+        wheelbase_m=wheelbase_m,
+        max_speed_mps=max_speed_mps,
+        left_max_steer_deg=left_max_steer_deg,
+        right_max_steer_deg=right_max_steer_deg,
+        throttle_response_tau_s=throttle_response_tau_s,
+        latency_frames=latency_frames,
+        frame_drop_prob=frame_drop_prob,
+        brightness_jitter=brightness_jitter,
+        contrast_jitter=contrast_jitter,
+        shadow_strength=shadow_strength,
+        noise_std=noise_std,
+        start_lateral_jitter_m=start_lateral_jitter_m,
+        start_yaw_jitter_deg=start_yaw_jitter_deg,
+    )
+
+
 def load_config(path: str | Path = "config.yaml") -> AppConfig:
     """Load and strictly validate AppConfig from a YAML file."""
     cfg_path = Path(path)
@@ -773,4 +937,5 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         control=_parse_control(raw),
         overlay=_parse_overlay(raw),
         recorder=_parse_recorder(raw),
+        simulation=_parse_simulation(raw),
     )

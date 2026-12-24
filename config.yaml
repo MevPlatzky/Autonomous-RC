@@ -190,3 +190,29 @@ recorder:
   codec: "mp4v"
   queue_size: 120
   mode: "offline_lossless"   # "offline_lossless" | "live_drop_oldest"
+
+simulation:
+  default_track: "white_board"   # "white_board" | "pink_board" | "dark_mat"
+  width: 640
+  height: 360
+  fps: 25.3
+  max_episode_time_s: 60.0
+  target_laps: 1
+  terminate_on_off_track: false
+  camera_height_m: 0.052
+  camera_pitch_deg: 2.5
+  camera_hfov_deg: 105.0
+  barrel_k1: -0.10
+  wheelbase_m: 0.075
+  max_speed_mps: 0.34
+  left_max_steer_deg: 28.0
+  right_max_steer_deg: 33.0
+  throttle_response_tau_s: 0.08
+  latency_frames: 1
+  frame_drop_prob: 0.0
+  brightness_jitter: 0.12
+  contrast_jitter: 0.08
+  shadow_strength: 0.15
+  noise_std: 4.0
+  start_lateral_jitter_m: 0.015
+  start_yaw_jitter_deg: 6.0
