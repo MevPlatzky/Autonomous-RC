@@ -1,6 +1,6 @@
 # Software Requirements Specification (SRS) — I2SE Ex4: Autonomous FPV RC Car
 
-**Version**: 1.0 (Phase 1 Baseline, aligned with Constitution `v1.1.0`)  
+**Version**: 1.2 (Phase 2 Implemented Baseline)  
 **Date**: 2026-12-24  
 **Status**: Active Baseline
 
@@ -41,9 +41,11 @@ Given a live FPV video stream from a mini Wi-Fi RC car, autonomously compute nor
 - **FR-013 (Sub-Stream Probing & Clip Profiling)**: Support `--probe-streams` and raw `mp4v` sample clip recording under `runs/smoke_test_<timestamp>/sample.mp4` printing `CameraProfileReport` (resolution, frames, duration, effective FPS).
 - **FR-014 / FR-015 (Honest Baseline Docs)**: Maintain `README.md` and `docs/SRS.md` documenting only verified capabilities as implemented and clearly marking future phases as planned.
 
-### 2.2 Planned Functional Requirements (Phases 2–5 — Not Yet Implemented)
-- **FR-101 (Phase 2 — Perception & Control)**: Deterministic OpenCV lane/centerline detection (handling dashed-line gaps via spatial fit + temporal smoothing), discrete PID steering with anti-windup, curvature-adaptive speed scheduling, and yellow centerline HUD overlay.
-- **FR-102 (Phase 2 — Mandatory 3-Artifact Race Recorder)**: Non-blocking background writer producing `original.mp4`, `overlay.mp4`, and `telemetry.csv` (`time,frame,wheel,speed`) per run.
+### 2.2 Phase 2 — CV Perception, PID Controller, Overlay & Race Recorder (Implemented)
+- **FR-101 (Phase 2 — Perception & Control — Implemented)**: Deterministic OpenCV track-color-agnostic dashed centerline detection (`src/autonomous_rc/perception/lane_detector.py`, named profiles in `config.yaml` + color sampling), discrete PID steering with real clamped `dt` and anti-windup + tight-turn adaptive speed scheduling (`src/autonomous_rc/control/pid_controller.py`), full-resolution yellow centerline HUD overlay (`src/autonomous_rc/perception/overlay.py`), and `throttle.min_effective_byte`/`max_effective_byte` deadzone calibration (`src/autonomous_rc/hardware/protocol.py`).
+- **FR-102 (Phase 2 — Mandatory 3-Artifact Race Recorder — Implemented)**: Dual-mode background-threaded `RaceRecorder` (`src/autonomous_rc/recording/race_recorder.py`: `offline_lossless` with 1:1 count parity and `live_drop_oldest` non-blocking) producing `original.mp4`, `overlay.mp4`, and `telemetry.csv` (`time,frame,wheel,speed`), plus CLI runner `scripts/run_video_pipeline.py`.
+
+### 2.3 Planned Functional Requirements (Phases 3–5 — Not Yet Implemented)
 - **FR-103 (Phase 3 — FPV Simulator)**: Camera-calibrated FPV simulator connected through `SimulatorBackend`.
 - **FR-104 (Phase 4 — Automated Tuner & Benchmarks)**: Deterministic parameter optimization in simulation exporting best `config.yaml`.
 - **FR-105 (Phase 5 — KISS Smartphone Web App)**: Mobile UI with Start/Emergency Stop, mode selector, live `Wheel %` / `Speed %` / FPS / Battery readouts, Raw/Overlay toggle, quick track calibration controls, and recording toggle.
@@ -55,8 +57,8 @@ Given a live FPV video stream from a mini Wi-Fi RC car, autonomously compute nor
 ### 3.1 Ultra-Low Latency & Real-Time Performance (CRITICAL)
 - **NFR-001 (RTSP Transport & Buffering — Phase 1 Implemented)**: Live RTSP ingestion MUST pass `OPENCV_FFMPEG_CAPTURE_OPTIONS` defaulting to `rtsp_transport;udp|fflags;nobuffer|flags;low_delay|max_delay;0|reorder_queue_size;0` (TCP fallback configurable via `car.rtsp_transport`) and `CAP_PROP_BUFFERSIZE = 1`, with `--probe-streams` checking lower-resolution RTSP sub-streams.
 - **NFR-002 (Latest-Frame-Only — Phase 1 Implemented)**: Capture MUST run on a dedicated daemon thread overwriting a single latest-frame slot so stale frames are dropped immediately and **Buffer Bloat** cannot accumulate.
-- **NFR-003 (Early Downscaling & Lightweight Workspace — Phase 2 Planned)**: Perception MUST downscale incoming high-resolution frames immediately at pipeline entry and convert rapidly into a lightweight color/contrast working space before ROI cropping and segmentation. Target CPU throughput: **>= 20–30 FPS**.
-- **NFR-004 (Non-Blocking I/O — Phase 2+ Planned)**: Disk I/O (video encoding, CSV flushing) MUST run on background worker threads and never block steering control.
+- **NFR-003 (Early Downscaling & Lightweight Workspace — Phase 2 Implemented)**: Perception downscales incoming high-resolution frames immediately (`working_width = 360` px) before ROI cropping and segmentation, sustaining **~40–160 FPS** on CPU across `848×478`, `1280×720`, and `1920×1080` footage (exceeding the 20–30 FPS target).
+- **NFR-004 (Non-Blocking I/O — Phase 2 Implemented)**: `RaceRecorder` offloads MP4 video encoding and CSV flushing to a dedicated background writer thread (`offline_lossless` and `live_drop_oldest` modes).
 - **NFR-005 (Decoupled Low-Overhead Web UI Video — Phase 5 Planned)**: The smartphone operator UI MUST stream video over **Binary WebSocket or FPS-capped MJPEG** completely decoupled from the control loop so UI viewing adds zero steering latency.
 
 ### 3.2 Track-Color Agnosticism (CRITICAL — Phase 2+ Planned)
@@ -78,7 +80,7 @@ Given a live FPV video stream from a mini Wi-Fi RC car, autonomously compute nor
 | RTSP Stream Default | `rtsp://172.16.11.1/live/ch00_1` |
 | Packet Length | Fixed 16 bytes (`ca 47 d5 00 00 00 00 00 66 ST TH 80 00 00 CS 99`) |
 | Steering Byte (`offset 9`) | `0..255`, `center_byte = 128` (`0x80`), separate `left_max_offset` / `right_max_offset` (default `64` / `64`) |
-| Throttle Byte (`offset 10`) | `0..255`, `0x80` (128) = stop, default gentle fwd `134..138`, rev test `118` |
+| Throttle Byte (`offset 10`) | `0..255`, `0x80` (128) = stop; hardware test showed very slow motion at `0x8A` (138, ~8%); Phase 2 adds `min_effective_byte` deadzone floor and safe effective upper cap in `config.yaml` |
 | XOR Checksum (`offset 14`) | `packet[9] ^ packet[10] ^ packet[11]` |
 | Keep-Alive / Stop Burst | `50 ms` (~20 Hz) / 10x neutral-stop packets spaced `50 ms` apart |
 | Hardware Battery Telemetry | None (one-way UDP); runtime estimation (`Full` / `Medium` / `Empty`) with telemetry hook |
@@ -93,7 +95,8 @@ Recorded on the project's physical Wi-Fi FPV RC car on 2026-12-24; guides Phase 
 - **Resolution & Effective Frame Rate**: Native resolution is **`1280 x 720`**. Sustained effective recording rate is **~25.3 FPS** (`127` frames in `5.02 s`, `runs/smoke_test_20261224_172830/sample.mp4`), compared to ~`39.1–39.6 FPS` reported during short initial `--probe-streams` bursts / SDP negotiation. Phase 2 timing assumptions and Phase 3 simulator frame pacing MUST target ~25 FPS.
 - **Control Polarity & Safety**: Default `steering.invert: false` and `throttle.invert: false` match physical `W`/`S` and `A`/`D` motion. Emergency Stop (`X`) and Re-arm (`E`) were verified working on hardware.
 - **Asymmetric Steering Geometry**: At neutral (`center_byte = 128`), the car tracks straight, but physical right turns are noticeably sharper than left turns. `config.yaml` and `UdpCommandClient.map_steering()` expose separate `steering.left_max_offset` and `steering.right_max_offset` limits so right deflection can be tuned independently without shifting neutral.
-- **Battery Capacity**: Physical battery is **LiPo 3.7V 100mAh (0.37Wh)** — modest capacity under simultaneous Wi-Fi video streaming and motor load. Default runtime thresholds (`battery.full_until_minutes` / `medium_until_minutes`) should be empirically recalibrated after timing a real discharge.
+- **Battery Capacity**: Physical battery is **LiPo 3.7V 100mAh (0.37Wh)** — modest capacity under simultaneous Wi-Fi video streaming and motor load. Default runtime thresholds (`battery.full_until_minutes` / `medium_until_minutes`) are **provisional unmeasured estimates** until a real discharge cycle is timed empirically.
+- **Throttle Deadzone & Safe Speed Cap**: During hardware testing, byte `0x8A` (`138`, ~8% above neutral `128`) moved the car very slowly. Phase 2 adds configurable throttle deadzone (`min_effective_byte`) and a bounded safe effective upper throttle limit in `config.yaml` so normalized autonomous `speed` in `(0, 100]` yields smooth, controllable motion while `speed = 0.0` always maps strictly to `stop_byte` (`128`).
 - **RTSP-over-UDP Stability & Packet Loss Risk (CRITICAL)**: During a second capture (`runs/smoke_test_20261224_172855/sample.mp4`), severe RTP packet loss (`RTP: PT=60: bad cseq`, H.264 decode errors `cbp too large` / `error while decoding MB`) stalled video delivery to `2` frames in `7.53 s` (`0.27 FPS`). Mitigations required across phases:
   1. Keep the `>500 ms` fail-safe watchdog active so stream freezes immediately stop the car.
   2. Benchmark `car.rtsp_transport: "tcp"` vs. `"udp"` in `config.yaml` before Phase 5 autonomous runs to quantify the latency-vs-stability trade-off on the actual classroom Wi-Fi environment.
@@ -102,7 +105,15 @@ Recorded on the project's physical Wi-Fi FPV RC car on 2026-12-24; guides Phase 
   - *Pitch & ROI*: Low camera mount with near-horizontal pitch; usable road/surface occupies roughly the **lower 40–45%** of the frame while the upper 55–60% is background clutter (informs Phase 2 ROI crop and Phase 3 simulator camera pitch).
   - *Lens Distortion*: Noticeable wide-angle barrel distortion (wide horizontal FOV helps spot upcoming turns early; straight edges curve slightly near frame borders).
   - *Exposure & Sharpness*: Well-exposed indoor luminance (`mean=102.7/255`, `std=44.9`, `dark<25=5.9%`, `clipped>235=0.7%`, `Laplacian var=969.7`) with mild specular sheen on smooth surfaces.
-  - *Suspected Horizontal Mirroring (VERIFY BEFORE PHASE 2)*: Text and laptop UI elements visible in the sample clip appear horizontally flipped (left-to-right mirrored). Verify physically with a quick left/right hand check on the live feed; if confirmed, add a configurable `camera.flip_horizontal` option in Phase 2 so CV lateral error signs match real steering directions.
+  - *Image Orientation (Verified — No Horizontal Mirroring)*: Direct playback of `runs/smoke_test_20261224_172830/sample.mp4` in VLC confirmed there is **no** horizontal mirroring (the earlier visual confusion came solely from an oblique laptop screen angle and glare). Frames MUST NOT be horizontally flipped (`flip_horizontal` is not needed).
+
+### 4.4 Scanned Reference Track & Media Baseline (Phase 2 & Phase 3 Input)
+Verified media inspected under `reference/images/`, `reference/videos/`, and `runs/` on 2026-12-24:
+
+- **Track Type B — Small 70 × 100 cm White Poster Board [PRIMARY FOCUS]** (`4.mp4`–`8.mp4` at `848×478`, `~25 FPS`, `24–60 s`; **`dolev1.mp4`** at `848×478`, `20.00 FPS`, `1387` frames / `69.3 s`, `Black-Hat p98=84.0`; overhead reference in `reference/images/2.jpeg`, `7.jpeg`, `TPP_view.mp4`): Tight `70 × 100 cm` layout with short straights and sharp hairpin/S-turns; white road with solid black lane edges and hand-drawn dashed black centerline (`dark_on_light`); dark/grey floor outside the poster edge enters the lower ROI in tight turns.
+- **Track Type C — Small 70 × 100 cm Pink Poster Board [PRIMARY FOCUS]** (**`dolev0.mp4`** at `848×478`, `20.00 FPS`, `1377` frames / `68.8 s`, office lighting, `ROI_BGR=(133,115,176)`, `HSV=(170,100,176)`, `Black-Hat p98=75.5`; overhead reference in `reference/images/1.jpeg`): Tight `70 × 100 cm` layout; pink road with solid black lane edges and dashed black centerline (`dark_on_light`). Empirical Black-Hat contrast matches Track Type B closely, enabling a single unified luminance pipeline without hardcoded pink color masks.
+- **Track Type A — Large Printed Dark Mat [SECONDARY BACKUP ONLY]** (`2026110811243200.mp4`, `2026110811251900.mp4`, `2026110811270800.mp4`; `1920×1080`, `~25 FPS`, `28–36 s`; overhead reference in `demo1.mp4`, `demo2.mp4`): Unlikely to appear in competition; kept only as a clean backup profile via unified grayscale inversion (`255 - gray`) + Black-Hat without compromising the primary `70 × 100 cm` white/pink boards.
+- **Non-Track / Non-FPV Clips**: `TPP_view.mp4` (`576×1024`, `30 FPS`, overhead phone view), `demo1.mp4`/`demo2.mp4` (`848×478`, `30 FPS`, classroom third-person demos), `reference/my-car-control/video/20260629103348.mp4` (`1920×1080`, `25 FPS`, lab floor without track), and `runs/smoke_test_20261224_172830/sample.mp4` (`1280×720`, `25.3 FPS` effective, stationary desk capture) — useful for graceful no-lane fallback and resolution/FPS handling tests.
 
 ---
 

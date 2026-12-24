@@ -70,7 +70,7 @@ def test_heartbeat_keeps_resending_active_command(default_config: AppConfig) -> 
         assert len(packets) >= 3
         for pkt in packets:
             assert pkt[9] == 160  # 128 + 0.5 * 64
-            assert pkt[10] == 138  # gentle max forward
+            assert pkt[10] == default_config.throttle.max_effective_byte  # max_effective_byte
 
     assert transport.closed is True
 
@@ -141,7 +141,7 @@ def test_emergency_stop_rearm_reverse_and_battery_reset(default_config: AppConfi
         assert backend.clear_emergency_stop() is True
         assert backend.is_estopped is False
         backend.send_command(ControlCommand(wheel=50.0, speed=100.0))
-        assert backend.last_raw_command.throttle == 138
+        assert backend.last_raw_command.throttle == default_config.throttle.max_effective_byte
 
         assert backend.get_battery_status() == BatteryLevel.FULL
         backend.reset_battery()

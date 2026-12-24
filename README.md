@@ -10,7 +10,7 @@ Real-time autonomous driving framework for a Wi-Fi FPV RC car. Given a live FPV 
 |-------|-------|--------|
 | **Phase 0** | Reference repo recon (`reference/my-car-control`) & Spec Kit setup | Implemented |
 | **Phase 1** | Core contracts, single-source `config.yaml`, isolated UDP/RTSP/battery layer, `PhysicalCarBackend`, `VideoFileBackend`, interactive `scripts/hardware_smoke_test.py`, offline mock tests, baseline `docs/SRS.md` | **Implemented** |
-| **Phase 2** | Track-color agnostic CV lane detection, PID steering, yellow centerline overlay & 3-artifact race recorder (`original.mp4`, `overlay.mp4`, `telemetry.csv`) | Planned |
+| **Phase 2** | Track-color-agnostic CV lane detection (`LaneDetector` + color sampling), discrete PID steering + adaptive speed scheduling, full-res yellow centerline overlay, dual-mode async 3-artifact `RaceRecorder` (`original.mp4`, `overlay.mp4`, `telemetry.csv`), `throttle.min_effective_byte` deadzone calibration, and `scripts/run_video_pipeline.py` | **Implemented** |
 | **Phase 3** | FPV simulator review (`docs/simulator_review.md`) & calibrated `SimulatorBackend` | Planned |
 | **Phase 4** | Automated parameter tuner, benchmarks (`docs/training_and_benchmark.md`) & full QA plan (`docs/testing_strategy.md`) | Planned |
 | **Phase 5** | Autonomous physical track trials & KISS smartphone Web UI (Binary WebSocket / FPS-capped MJPEG) | Planned |
@@ -32,15 +32,25 @@ src/autonomous_rc/
 ├── core/                       # Backend-agnostic contracts (no UDP/RTSP dependencies)
 │   ├── types.py                # FramePacket, ControlCommand, BatteryLevel, VideoMetadata, CameraProfileReport
 │   └── interfaces.py           # FrameSource, Actuator, CarBackend ABCs
+├── pipeline.py                 # Backend-agnostic AutonomousPipeline orchestrator
+├── perception/                 # Track-color-agnostic lane detection & full-res overlay
+│   ├── types.py                # TrackingStatus, LaneEstimate, ColorSample
+│   ├── lane_detector.py        # Downscale, ROI, Top-Hat/Black-Hat, gating, EMA/coasting, color sampling
+│   └── overlay.py              # Full-res yellow centerline + Wheel/Speed/FPS/Profile HUD
+├── control/                    # Closed-loop control
+│   └── pid_controller.py       # Discrete PID (real clamped dt, anti-windup) + adaptive cornering speed
+├── recording/                  # Non-blocking synchronized 3-artifact recorder
+│   └── race_recorder.py        # Writer-thread RaceRecorder (offline_lossless / live_drop_oldest)
 ├── hardware/                   # Isolated physical RC car protocol & stream layer
-│   ├── protocol.py             # UdpTransport seam, 16-byte XOR-checksum packet, steering/throttle mapping
+│   ├── protocol.py             # UdpTransport seam, 16-byte XOR-checksum packet, deadzone throttle mapping
 │   ├── rtsp_reader.py          # Low-latency FFmpeg options, sub-stream probing, Latest-Frame-Only grabber
 │   └── battery.py              # Discrete runtime estimator (Full / Medium / Empty) + telemetry hook
 └── backends/                   # Concrete CarBackend adapters
     ├── physical.py             # PhysicalCarBackend (20 Hz heartbeat + >500 ms fail-safe watchdog)
     └── video_file.py           # VideoFileBackend (MP4 sequential playback + non-actuating command sink)
 scripts/
-└── hardware_smoke_test.py      # Interactive CLI smoke test, HUD, E-stop, raw MP4 clip profiler
+├── hardware_smoke_test.py      # Interactive CLI smoke test, HUD, E-stop, raw MP4 clip profiler
+└── run_video_pipeline.py       # Offline video & still-image runner (--video, --dir, --image, --profile)
 tests/
 ├── conftest.py                 # Offline MockUdpTransport, FakeVideoCapture, FakeClock fixtures
 ├── unit/                       # Offline unit tests (no car required)
@@ -102,6 +112,17 @@ If steering or throttle moves opposite to the key pressed, press `X`, set `steer
 
 ---
 
+### 5. Run the Phase 2 Video & Image Pipeline (Offline)
+Process any FPV video or still track image and generate synchronized `original.mp4`, `overlay.mp4`, and `telemetry.csv` (`time,frame,wheel,speed`) under `runs/`:
+```powershell
+python scripts/run_video_pipeline.py --list-profiles
+python scripts/run_video_pipeline.py --video reference/videos/2026110811243200.mp4 --profile dark_mat_white_dash
+python scripts/run_video_pipeline.py --video reference/videos/4.mp4 --profile white_board_black_dash
+python scripts/run_video_pipeline.py --image reference/images/1.jpeg --profile pink_board_black_dash
+```
+Add `--show` for a live preview window or `--no-record` to print throughput/detection stats only.
+
 ## Key Documentation
 - Baseline Software Requirements Specification: [docs/SRS.md](docs/SRS.md)
 - Phase 1 Spec Kit Artifacts: [specs/001-foundation-smoke-test/](specs/001-foundation-smoke-test/)
+- Phase 2 Spec Kit Artifacts: [specs/002-cv-pid-overlay-recorder/](specs/002-cv-pid-overlay-recorder/)

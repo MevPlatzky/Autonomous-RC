@@ -39,6 +39,17 @@ Before designing interfaces or writing any hardware driver:
    - Exact steering/throttle value ranges, deadzones, neutral values, and whether battery telemetry is exposed by the car's protocol.
 3. Note on real-world track baseline (from instructor): The default track is a **black road surface with a dashed white center line**, **but the system MUST remain Track-Color Agnostic** — supporting any contrasting road/marking color pair (e.g., pink/black, white/black) via configurable contrast/polarity or fast color-sampling calibration (`config.yaml` / Web UI) with zero hardcoded color values in code. CV must also robustly handle **gaps in the dashed line**, glare/reflections on indoor floors, and varying lighting.
 
+### 3.1 Verified Phase 1 Hardware, Camera & Track Findings (Sim-to-Real Baseline)
+- **Image Orientation (No Horizontal Mirroring):** Verified directly on `runs/smoke_test_20261224_172830/sample.mp4` in VLC — there is NO horizontal mirroring. Do NOT flip frames (`flip_horizontal` is not needed).
+- **Camera Geometry & Pacing:** Native physical camera stream is `1280x720` (`rtsp://172.16.11.1/live/ch00_1`, no secondary sub-streams exposed), sustained effective frame rate `~25.3 FPS` (all 8 reference FPV track clips also run at `~25 FPS`), usable road ahead occupies roughly the **bottom 40–45%** of the frame, with noticeable wide-angle barrel distortion.
+- **Physical Track Dimensions & Reference Track Styles** (from `reference/images/` and `reference/videos/`):
+  - **PRIMARY FOCUS — Small tight tracks (`70 x 100 cm`):** Short straights, narrow lane (~12–15 cm), sharp hairpin/90° turns requiring strong cornering slowdown. Observed in two color variants:
+    - **White poster board** with solid black lane edges + dashed black centerline (`4.mp4`–`8.mp4` at `848x478 ~25 FPS`, **`dolev1.mp4`** at `848x478 20.0 FPS 69.3s`, `Black-Hat p98=84.0`, `reference/images/2.jpeg`, `7.jpeg`, `TPP_view.mp4`).
+    - **Pink poster board** with solid black lane edges + dashed black centerline (**`dolev0.mp4`** at `848x478 20.0 FPS 68.8s`, office lighting, `Black-Hat p98=75.5`, `reference/images/1.jpeg`).
+    - Dark/wood floor outside the poster board edges can appear inside the lower ROI during sharp turns. Pure luminance Black-Hat contrast is nearly identical on both white (`84.0`) and pink (`75.5`) boards.
+  - **SECONDARY BACKUP ONLY — Large dark mat track (exact dimensions unknown, unlikely to appear in competition):** Printed dark-charcoal/black race mat with white dashed centerline, solid white road edges, red/yellow curbs, green borders, and checkered start/finish line (`2026110811243200.mp4`, `2026110811251900.mp4`, `2026110811270800.mp4`, overhead views in `demo1.mp4`, `demo2.mp4`). Supported only via unified grayscale inversion (`255 - gray`) + Black-Hat without skewing the primary white/pink `70x100 cm` pipeline.
+- **Throttle Deadzone & Provisional Battery Estimates:** Hardware testing showed very slow motion at byte `0x8A` (`138`, ~8% above neutral `128`). `config.yaml` MUST support a configurable throttle deadzone (`min_effective_byte`) and a safe effective upper throttle cap. Battery (`LiPo 3.7V 100mAh`) runtime thresholds remain **provisional unmeasured estimates** until timed empirically.
+
 ---
 
 ## 4. Target Software Architecture (Hexagonal / Ports & Adapters)
@@ -87,7 +98,7 @@ Every item below is explicitly required by `I2SE_Exe4.docx` and class notes. Kee
 ### Functional Software Deliverables
 1. **Hardware Smoke Test Script (`scripts/hardware_smoke_test.py`)**: Interactive CLI/script verifying Forward, Backward, Left, Right, Emergency Stop, FPV frame grab, and basic Battery Indicator (Full / Medium / Empty).
 2. **Real-Time Video Overlay Tool**: Processes any FPV video file and outputs the annotated video (yellow centerline + wheel/speed HUD) + synchronized CSV.
-3. **FPV Simulator**: Visually and dynamically aligned with the physical RC car's camera POV (camera height, pitch, FOV, black track with dashed white line, steering radius/response). Runs the exact same controller loop autonomously.
+3. **FPV Simulator**: Visually and dynamically aligned with the physical RC car's camera POV (`1280x720` / `~25 FPS`, bottom 40–45% road, wide-angle barrel FOV, no horizontal mirroring). **Primary focus is tight `70x100 cm` white and pink poster boards** with solid black lane edges and dashed black centerlines (Track-Color Agnostic so other high-contrast pairs remain supported). Runs the exact same controller loop autonomously.
 4. **Automated Tuner & Benchmark Runner**: Sweeps/optimizes controller & CV parameters in simulation, logs benchmark metrics, and exports the best `config.yaml`.
 5. **Race Recorder (MANDATORY FORMAT)**: For every race run (sim or real), automatically saves a timestamped run folder containing ALL THREE synchronized artifacts:
    - `original.mp4` — raw unmodified FPV video at original frame rate.

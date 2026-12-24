@@ -1,0 +1,41 @@
+"""Domain types for lane perception and color calibration."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import Enum
+
+
+class TrackingStatus(str, Enum):
+    """Discrete lane tracking state."""
+
+    TRACKING = "TRACKING"
+    COASTING = "COASTING"
+    LOST = "LOST"
+
+
+@dataclass(frozen=True)
+class LaneEstimate:
+    """Structured perception output for a single frame (full-frame coordinates)."""
+
+    status: TrackingStatus
+    valid: bool
+    lateral_error: float
+    curvature: float
+    confidence: float
+    lookahead_point: tuple[int, int] | None
+    centerline_points: tuple[tuple[int, int], ...]
+    roi_box: tuple[int, int, int, int]
+    matched_scanlines: int
+    total_scanlines: int
+    profile_name: str
+    used_border_fallback: bool = False
+
+
+@dataclass(frozen=True)
+class ColorSample:
+    """Sampled road/marking median colors for track-color-agnostic calibration."""
+
+    road_color_bgr: tuple[int, int, int]
+    marking_color_bgr: tuple[int, int, int]
+    suggested_polarity: str

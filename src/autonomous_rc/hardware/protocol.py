@@ -89,15 +89,15 @@ class UdpCommandClient:
         return _clamp_int(int(raw), 0, 255)
 
     def map_throttle(self, speed: float) -> int:
-        """Map canonical forward speed [0.0, 100.0] (0.0 = stop) to protocol byte."""
+        """Map canonical speed [0.0, 100.0] using stop_byte, min_effective_byte, and max_effective_byte."""
         cfg = self._config.throttle
         clamped = max(0.0, min(100.0, float(speed)))
         if clamped == 0.0:
             return cfg.stop_byte
         sign = -1 if cfg.invert else 1
-        offset = cfg.forward_min_offset + (clamped / 100.0) * (
-            cfg.forward_max_offset - cfg.forward_min_offset
-        )
+        min_off = cfg.min_effective_byte - cfg.stop_byte
+        max_off = cfg.max_effective_byte - cfg.stop_byte
+        offset = min_off + (clamped / 100.0) * (max_off - min_off)
         return _clamp_int(int(round(cfg.stop_byte + sign * offset)), 0, 255)
 
     def map_reverse_smoke_test(self) -> int:

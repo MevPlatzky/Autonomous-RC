@@ -1,4 +1,4 @@
-# Single-source configuration for I2SE Ex4: Autonomous FPV RC Car (Phase 1)
+# Single-source configuration for I2SE Ex4: Autonomous FPV RC Car (Phase 2)
 
 car:
   ip: "172.16.11.1"
@@ -29,8 +29,8 @@ steering:
 
 throttle:
   stop_byte: 128
-  forward_min_offset: 6
-  forward_max_offset: 10
+  min_effective_byte: 138   # 0x8A verified slow-motion deadzone threshold (Phase 1 test)
+  max_effective_byte: 152   # Safe bounded upper cap for autonomous driving (tune empirically)
   reverse_test_offset: 10
   invert: false
 
@@ -41,6 +41,7 @@ safety:
   stop_burst_interval_s: 0.05
 
 battery:
+  # PROVISIONAL UNMEASURED ESTIMATES for LiPo 3.7V 100mAh — recalibrate after timed discharge
   full_until_minutes: 8.0
   medium_until_minutes: 14.0
 
@@ -53,3 +54,139 @@ smoke_test:
 
 video_file:
   fallback_fps: 25.0
+
+perception:
+  working_width: 360
+  resize_interpolation: "area"   # "area" (cleaner on thin dashes) | "linear" (faster on 1080p)
+  roi_top_ratio: 0.56
+  roi_bottom_ratio: 0.98
+  roi_top_width_ratio: 0.85
+  roi_bottom_width_ratio: 1.0
+  lookahead_ratio: 0.45
+  blur_kernel_size: 5
+  num_scanlines: 8
+  fit_degree: 1
+  ema_alpha: 0.40
+  min_confidence: 0.25
+  max_coast_frames: 6
+  coast_decay: 0.92
+  lost_decay: 0.80
+  gating_width_ratio: 0.22
+  max_err_jump: 0.30
+  reacquire_confirm_frames: 3
+  default_profile: "white_board_black_dash"
+  profiles:
+    dark_mat_white_dash:
+      polarity: "light_on_dark"
+      morph_kernel_width: 21
+      contrast_threshold: 30
+      max_marking_saturation: 85
+      min_component_area: 12
+      max_component_area: 2500
+      max_stroke_width_ratio: 0.16
+      max_dash_height_ratio: 0.65
+      max_row_fill_ratio: 0.35
+      filter_solid_borders: false
+      use_border_midpoint_fallback: false
+      min_lane_width_ratio: 0.18
+      max_lane_width_ratio: 0.85
+      road_color_bgr: null
+      road_color_tolerance: 45.0
+
+    white_board_black_dash:
+      polarity: "dark_on_light"
+      morph_kernel_width: 19
+      contrast_threshold: 25
+      max_marking_saturation: null
+      min_component_area: 10
+      max_component_area: 1800
+      max_stroke_width_ratio: 0.14
+      max_dash_height_ratio: 0.48
+      max_row_fill_ratio: 0.40
+      filter_solid_borders: true
+      use_border_midpoint_fallback: true
+      min_lane_width_ratio: 0.18
+      max_lane_width_ratio: 0.78
+      road_color_bgr: null
+      road_color_tolerance: 45.0
+
+    pink_board_black_dash:
+      polarity: "dark_on_light"
+      morph_kernel_width: 19
+      contrast_threshold: 23
+      max_marking_saturation: null
+      min_component_area: 10
+      max_component_area: 1800
+      max_stroke_width_ratio: 0.14
+      max_dash_height_ratio: 0.48
+      max_row_fill_ratio: 0.40
+      filter_solid_borders: true
+      use_border_midpoint_fallback: true
+      min_lane_width_ratio: 0.18
+      max_lane_width_ratio: 0.78
+      road_color_bgr: null
+      road_color_tolerance: 55.0
+
+    light_on_dark:
+      polarity: "light_on_dark"
+      morph_kernel_width: 21
+      contrast_threshold: 26
+      max_marking_saturation: null
+      min_component_area: 12
+      max_component_area: 2500
+      max_stroke_width_ratio: 0.18
+      max_dash_height_ratio: 0.65
+      max_row_fill_ratio: 0.40
+      filter_solid_borders: false
+      use_border_midpoint_fallback: false
+      min_lane_width_ratio: 0.18
+      max_lane_width_ratio: 0.85
+      road_color_bgr: null
+      road_color_tolerance: 45.0
+
+    dark_on_light:
+      polarity: "dark_on_light"
+      morph_kernel_width: 19
+      contrast_threshold: 24
+      max_marking_saturation: null
+      min_component_area: 10
+      max_component_area: 2000
+      max_stroke_width_ratio: 0.16
+      max_dash_height_ratio: 0.50
+      max_row_fill_ratio: 0.40
+      filter_solid_borders: true
+      use_border_midpoint_fallback: true
+      min_lane_width_ratio: 0.18
+      max_lane_width_ratio: 0.80
+      road_color_bgr: null
+      road_color_tolerance: 45.0
+
+control:
+  kp: 38.0
+  ki: 1.5
+  kd: 6.0
+  integral_limit: 15.0
+  derivative_alpha: 0.35
+  dt_min_s: 0.005
+  dt_max_s: 0.25
+  nominal_dt_s: 0.04
+  lost_integral_decay: 0.5
+  max_wheel_step: 25.0
+  min_speed: 25.0
+  max_speed: 75.0
+  lost_lane_speed: 15.0
+  curvature_speed_weight: 0.0
+  speed_curve_power: 1.0
+
+overlay:
+  centerline_color_bgr: [0, 255, 255]
+  centerline_thickness: 4
+  lookahead_radius: 7
+  show_roi_guide: true
+  hud_alpha: 0.55
+
+recorder:
+  output_dir: "runs"
+  codec: "mp4v"
+  queue_size: 120
+  mode: "offline_lossless"   # "offline_lossless" | "live_drop_oldest"

@@ -167,6 +167,102 @@ def make_synthetic_mp4(
     return path
 
 
+def make_dark_mat_frame(
+    *,
+    width: int = 640,
+    height: int = 360,
+    center_offset_px: int = 0,
+    include_dashes: bool = True,
+    include_checkered: bool = False,
+) -> np.ndarray:
+    """Synthetic Track A frame: dark mat, white dashes, colored curbs, optional checkered row."""
+    frame = np.full((height, width, 3), (45, 48, 50), dtype=np.uint8)
+    # Upper classroom background
+    frame[: int(height * 0.52), :] = (160, 165, 170)
+
+    # Colored curbs / green borders at edges (high saturation distractors)
+    cv2.rectangle(frame, (0, int(height * 0.52)), (int(width * 0.10), height), (35, 155, 40), -1)
+    cv2.rectangle(frame, (int(width * 0.90), int(height * 0.52)), (width, height), (30, 30, 210), -1)
+
+    cx = width // 2 + center_offset_px
+    if include_dashes:
+        roi_top = int(height * 0.56)
+        dash_w = max(8, width // 55)
+        for y in range(roi_top + 6, height - 8, 36):
+            cv2.rectangle(frame, (cx - dash_w // 2, y), (cx + dash_w // 2, y + 18), (242, 244, 245), -1)
+
+    if include_checkered:
+        band_y = int(height * 0.72)
+        sq = max(12, width // 36)
+        for x in range(int(width * 0.15), int(width * 0.85), sq * 2):
+            cv2.rectangle(frame, (x, band_y), (x + sq, band_y + 12), (245, 245, 245), -1)
+            cv2.rectangle(frame, (x + sq, band_y + 12), (x + 2 * sq, band_y + 24), (245, 245, 245), -1)
+    return frame
+
+
+def make_white_board_frame(
+    *,
+    width: int = 640,
+    height: int = 360,
+    center_offset_px: int = 0,
+    include_dashes: bool = True,
+    include_dark_floor: bool = True,
+) -> np.ndarray:
+    """Synthetic Track B frame: white poster board, solid black outer rails, black dashes, dark floor."""
+    board_color = (225, 228, 230)
+    floor_color = (60, 62, 65)
+    frame = np.full((height, width, 3), board_color, dtype=np.uint8)
+    frame[: int(height * 0.52), :] = (175, 178, 180)
+
+    if include_dark_floor:
+        edge_w = int(width * 0.12)
+        frame[int(height * 0.52) :, :edge_w] = floor_color
+        frame[int(height * 0.52) :, width - edge_w :] = floor_color
+
+    roi_top = int(height * 0.52)
+    cx = width // 2 + center_offset_px
+    lane_half = int(width * 0.24)
+    # Solid continuous black outer lane borders
+    cv2.line(frame, (cx - lane_half, roi_top), (cx - lane_half, height), (22, 22, 24), 7)
+    cv2.line(frame, (cx + lane_half, roi_top), (cx + lane_half, height), (22, 22, 24), 7)
+
+    if include_dashes:
+        dash_w = max(6, width // 70)
+        for y in range(int(height * 0.58), height - 8, 34):
+            cv2.rectangle(frame, (cx - dash_w // 2, y), (cx + dash_w // 2, y + 14), (20, 20, 22), -1)
+    return frame
+
+
+def make_pink_board_frame(
+    *,
+    width: int = 640,
+    height: int = 360,
+    center_offset_px: int = 0,
+    include_dashes: bool = True,
+) -> np.ndarray:
+    """Synthetic Track C frame: pink poster board, solid black borders, black dashes, wood floor."""
+    pink_bgr = (175, 130, 195)
+    wood_bgr = (92, 132, 172)
+    frame = np.full((height, width, 3), pink_bgr, dtype=np.uint8)
+    frame[: int(height * 0.52), :] = (150, 155, 160)
+
+    edge_w = int(width * 0.10)
+    frame[int(height * 0.52) :, :edge_w] = wood_bgr
+    frame[int(height * 0.52) :, width - edge_w :] = wood_bgr
+
+    roi_top = int(height * 0.52)
+    cx = width // 2 + center_offset_px
+    lane_half = int(width * 0.24)
+    cv2.line(frame, (cx - lane_half, roi_top), (cx - lane_half, height), (24, 24, 26), 7)
+    cv2.line(frame, (cx + lane_half, roi_top), (cx + lane_half, height), (24, 24, 26), 7)
+
+    if include_dashes:
+        dash_w = max(6, width // 70)
+        for y in range(int(height * 0.58), height - 8, 34):
+            cv2.rectangle(frame, (cx - dash_w // 2, y), (cx + dash_w // 2, y + 14), (22, 22, 24), -1)
+    return frame
+
+
 @pytest.fixture
 def repo_root() -> Path:
     return Path(__file__).resolve().parent.parent

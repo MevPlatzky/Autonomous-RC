@@ -32,8 +32,28 @@ def test_load_default_config(repo_root: Path) -> None:
     assert cfg.steering.right_max_offset == 64
     assert cfg.steering.invert is False
     assert cfg.throttle.stop_byte == 128
+    assert cfg.throttle.min_effective_byte == 138
+    assert cfg.throttle.max_effective_byte == 152
     assert cfg.safety.watchdog_timeout_ms == 500.0
     assert cfg.battery.full_until_minutes < cfg.battery.medium_until_minutes
+
+    assert cfg.perception.working_width == 360
+    assert cfg.perception.resize_interpolation == "area"
+    assert cfg.perception.max_err_jump == 0.30
+    assert cfg.perception.reacquire_confirm_frames == 3
+    assert cfg.perception.default_profile == "white_board_black_dash"
+    assert set(cfg.perception.profiles.keys()) == {
+        "dark_mat_white_dash",
+        "white_board_black_dash",
+        "pink_board_black_dash",
+        "light_on_dark",
+        "dark_on_light",
+    }
+    assert cfg.perception.profiles["white_board_black_dash"].filter_solid_borders is True
+    assert cfg.perception.profiles["pink_board_black_dash"].road_color_bgr is None
+    assert cfg.control.min_speed < cfg.control.max_speed
+    assert cfg.overlay.centerline_color_bgr == (0, 255, 255)
+    assert cfg.recorder.mode == "offline_lossless"
 
 
 def test_missing_config_raises_file_not_found(tmp_path: Path) -> None:
@@ -57,7 +77,8 @@ def test_missing_config_raises_file_not_found(tmp_path: Path) -> None:
         ("steering", "right_max_offset", 130),
         ("steering", "step_percent", 0.0),
         ("throttle", "stop_byte", 256),
-        ("throttle", "forward_min_offset", 20),
+        ("throttle", "min_effective_byte", 128),
+        ("throttle", "max_effective_byte", 130),
         ("throttle", "reverse_test_offset", 130),
         ("safety", "heartbeat_interval_s", 0.0),
         ("safety", "watchdog_timeout_ms", -10.0),
@@ -67,6 +88,42 @@ def test_missing_config_raises_file_not_found(tmp_path: Path) -> None:
         ("smoke_test", "default_forward_speed", 101.0),
         ("smoke_test", "display_width", 0),
         ("video_file", "fallback_fps", 0.0),
+        ("perception", "working_width", 100),
+        ("perception", "roi_top_ratio", 0.99),
+        ("perception", "roi_top_width_ratio", 0.0),
+        ("perception", "lookahead_ratio", 1.5),
+        ("perception", "blur_kernel_size", 4),
+        ("perception", "num_scanlines", 1),
+        ("perception", "fit_degree", 3),
+        ("perception", "ema_alpha", 0.0),
+        ("perception", "min_confidence", 1.2),
+        ("perception", "max_coast_frames", -1),
+        ("perception", "coast_decay", 0.0),
+        ("perception", "lost_decay", -0.1),
+        ("perception", "gating_width_ratio", 0.01),
+        ("perception", "resize_interpolation", "cubic"),
+        ("perception", "max_err_jump", 0.01),
+        ("perception", "reacquire_confirm_frames", 0),
+        ("perception", "default_profile", "missing_profile"),
+        ("perception", "profiles", {}),
+        ("control", "kp", -1.0),
+        ("control", "integral_limit", -0.5),
+        ("control", "derivative_alpha", 0.0),
+        ("control", "dt_min_s", 0.5),
+        ("control", "lost_integral_decay", 1.5),
+        ("control", "max_wheel_step", 0.0),
+        ("control", "min_speed", 80.0),
+        ("control", "lost_lane_speed", 90.0),
+        ("control", "curvature_speed_weight", -1.0),
+        ("control", "speed_curve_power", 0.0),
+        ("overlay", "centerline_color_bgr", [0, 255]),
+        ("overlay", "centerline_thickness", 0),
+        ("overlay", "lookahead_radius", 0),
+        ("overlay", "hud_alpha", 1.5),
+        ("recorder", "output_dir", "  "),
+        ("recorder", "codec", "mp4"),
+        ("recorder", "queue_size", 0),
+        ("recorder", "mode", "invalid_mode"),
     ],
 )
 def test_invalid_config_values_rejected(
@@ -78,5 +135,34 @@ def test_invalid_config_values_rejected(
 ) -> None:
     raw = _read_raw_yaml(repo_root)
     raw[section][key] = bad_value
+    with pytest.raises(ValueError):
+        load_config(_write_yaml(tmp_path, raw))
+
+
+@pytest.mark.parametrize(
+    ("key", "bad_value"),
+    [
+        ("polarity", "blue_on_red"),
+        ("morph_kernel_width", 20),
+        ("contrast_threshold", 300),
+        ("max_marking_saturation", 256),
+        ("min_component_area", 0),
+        ("max_component_area", 5),
+        ("max_stroke_width_ratio", 0.0),
+        ("max_dash_height_ratio", 1.2),
+        ("max_row_fill_ratio", 0.0),
+        ("min_lane_width_ratio", 0.9),
+        ("road_color_bgr", [10, 20, 300]),
+        ("road_color_tolerance", 0.0),
+    ],
+)
+def test_invalid_track_profile_values_rejected(
+    repo_root: Path,
+    tmp_path: Path,
+    key: str,
+    bad_value: object,
+) -> None:
+    raw = _read_raw_yaml(repo_root)
+    raw["perception"]["profiles"]["dark_mat_white_dash"][key] = bad_value
     with pytest.raises(ValueError):
         load_config(_write_yaml(tmp_path, raw))

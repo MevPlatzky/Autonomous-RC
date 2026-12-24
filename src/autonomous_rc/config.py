@@ -46,8 +46,8 @@ class SteeringConfig:
 @dataclass(frozen=True)
 class ThrottleConfig:
     stop_byte: int
-    forward_min_offset: int
-    forward_max_offset: int
+    min_effective_byte: int
+    max_effective_byte: int
     reverse_test_offset: int
     invert: bool
 
@@ -81,6 +81,85 @@ class VideoFileConfig:
 
 
 @dataclass(frozen=True)
+class TrackProfileConfig:
+    polarity: str
+    morph_kernel_width: int
+    contrast_threshold: int
+    max_marking_saturation: int | None
+    min_component_area: int
+    max_component_area: int
+    max_stroke_width_ratio: float
+    max_dash_height_ratio: float
+    max_row_fill_ratio: float
+    filter_solid_borders: bool
+    use_border_midpoint_fallback: bool
+    min_lane_width_ratio: float
+    max_lane_width_ratio: float
+    road_color_bgr: tuple[int, int, int] | None
+    road_color_tolerance: float
+
+
+@dataclass(frozen=True)
+class PerceptionConfig:
+    working_width: int
+    resize_interpolation: str
+    roi_top_ratio: float
+    roi_bottom_ratio: float
+    roi_top_width_ratio: float
+    roi_bottom_width_ratio: float
+    lookahead_ratio: float
+    blur_kernel_size: int
+    num_scanlines: int
+    fit_degree: int
+    ema_alpha: float
+    min_confidence: float
+    max_coast_frames: int
+    coast_decay: float
+    lost_decay: float
+    gating_width_ratio: float
+    max_err_jump: float
+    reacquire_confirm_frames: int
+    default_profile: str
+    profiles: dict[str, TrackProfileConfig]
+
+
+@dataclass(frozen=True)
+class ControlConfig:
+    kp: float
+    ki: float
+    kd: float
+    integral_limit: float
+    derivative_alpha: float
+    dt_min_s: float
+    dt_max_s: float
+    nominal_dt_s: float
+    lost_integral_decay: float
+    max_wheel_step: float
+    min_speed: float
+    max_speed: float
+    lost_lane_speed: float
+    curvature_speed_weight: float
+    speed_curve_power: float
+
+
+@dataclass(frozen=True)
+class OverlayConfig:
+    centerline_color_bgr: tuple[int, int, int]
+    centerline_thickness: int
+    lookahead_radius: int
+    show_roi_guide: bool
+    hud_alpha: float
+
+
+@dataclass(frozen=True)
+class RecorderConfig:
+    output_dir: str
+    codec: str
+    queue_size: int
+    mode: str
+
+
+@dataclass(frozen=True)
 class AppConfig:
     car: CarConfig
     protocol: ProtocolConfig
@@ -90,6 +169,10 @@ class AppConfig:
     battery: BatteryConfig
     smoke_test: SmokeTestConfig
     video_file: VideoFileConfig
+    perception: PerceptionConfig
+    control: ControlConfig
+    overlay: OverlayConfig
+    recorder: RecorderConfig
 
 
 def _require_section(data: dict[str, Any], name: str) -> dict[str, Any]:
@@ -125,6 +208,28 @@ def _require_bool(section: dict[str, Any], key: str, section_name: str) -> bool:
     if not isinstance(val, bool):
         raise ValueError(f"'{section_name}.{key}' must be a boolean")
     return val
+
+
+def _require_bgr_tuple(
+    section: dict[str, Any],
+    key: str,
+    section_name: str,
+    *,
+    allow_none: bool = False,
+) -> tuple[int, int, int] | None:
+    val = section.get(key)
+    if val is None and allow_none:
+        return None
+    if (
+        not isinstance(val, list)
+        or len(val) != 3
+        or not all(isinstance(c, int) and not isinstance(c, bool) and 0 <= c <= 255 for c in val)
+    ):
+        suffix = " or null" if allow_none else ""
+        raise ValueError(
+            f"'{section_name}.{key}' must be a list of 3 integers in 0..255{suffix}"
+        )
+    return (val[0], val[1], val[2])
 
 
 def _parse_car(raw: dict[str, Any]) -> CarConfig:
@@ -255,22 +360,20 @@ def _parse_steering(raw: dict[str, Any]) -> SteeringConfig:
 def _parse_throttle(raw: dict[str, Any]) -> ThrottleConfig:
     sec = _require_section(raw, "throttle")
     stop_byte = _require_int(sec, "stop_byte", "throttle")
-    if not (0 <= stop_byte <= 255):
-        raise ValueError("'throttle.stop_byte' must be in range 0..255")
-
-    fwd_min = _require_int(sec, "forward_min_offset", "throttle")
-    fwd_max = _require_int(sec, "forward_max_offset", "throttle")
+    min_eff = _require_int(sec, "min_effective_byte", "throttle")
+    max_eff = _require_int(sec, "max_effective_byte", "throttle")
     rev_off = _require_int(sec, "reverse_test_offset", "throttle")
-    if not (0 <= fwd_min <= fwd_max <= 127):
+
+    if not (0 <= stop_byte < min_eff <= max_eff <= 255):
         raise ValueError(
-            "'throttle' forward offsets must satisfy 0 <= forward_min_offset <= forward_max_offset <= 127"
+            "'throttle' must satisfy 0 <= stop_byte < min_effective_byte <= max_effective_byte <= 255"
         )
     if not (0 <= rev_off <= 127):
         raise ValueError("'throttle.reverse_test_offset' must be in range 0..127")
 
+    max_fwd_offset = max_eff - stop_byte
     for label, candidate in (
-        ("stop_byte + forward_max_offset", stop_byte + fwd_max),
-        ("stop_byte - forward_max_offset", stop_byte - fwd_max),
+        ("stop_byte - (max_effective_byte - stop_byte)", stop_byte - max_fwd_offset),
         ("stop_byte + reverse_test_offset", stop_byte + rev_off),
         ("stop_byte - reverse_test_offset", stop_byte - rev_off),
     ):
@@ -280,8 +383,8 @@ def _parse_throttle(raw: dict[str, Any]) -> ThrottleConfig:
     invert = _require_bool(sec, "invert", "throttle")
     return ThrottleConfig(
         stop_byte=stop_byte,
-        forward_min_offset=fwd_min,
-        forward_max_offset=fwd_max,
+        min_effective_byte=min_eff,
+        max_effective_byte=max_eff,
         reverse_test_offset=rev_off,
         invert=invert,
     )
@@ -352,6 +455,299 @@ def _parse_video_file(raw: dict[str, Any]) -> VideoFileConfig:
     return VideoFileConfig(fallback_fps=fallback_fps)
 
 
+def _parse_track_profile(name: str, sec: Any) -> TrackProfileConfig:
+    ctx = f"perception.profiles.{name}"
+    if not isinstance(sec, dict):
+        raise ValueError(f"'{ctx}' must be a mapping")
+
+    polarity = _require_non_empty_str(sec, "polarity", ctx)
+    if polarity not in {"light_on_dark", "dark_on_light"}:
+        raise ValueError(f"'{ctx}.polarity' must be 'light_on_dark' or 'dark_on_light'")
+
+    morph_kernel_width = _require_int(sec, "morph_kernel_width", ctx)
+    if morph_kernel_width < 3 or morph_kernel_width % 2 == 0:
+        raise ValueError(f"'{ctx}.morph_kernel_width' must be an odd integer >= 3")
+
+    contrast_threshold = _require_int(sec, "contrast_threshold", ctx)
+    if not (0 <= contrast_threshold <= 255):
+        raise ValueError(f"'{ctx}.contrast_threshold' must be in range 0..255")
+
+    max_sat_raw = sec.get("max_marking_saturation")
+    if max_sat_raw is None:
+        max_marking_saturation: int | None = None
+    elif isinstance(max_sat_raw, bool) or not isinstance(max_sat_raw, int) or not (0 <= max_sat_raw <= 255):
+        raise ValueError(f"'{ctx}.max_marking_saturation' must be null or an integer in 0..255")
+    else:
+        max_marking_saturation = max_sat_raw
+
+    min_area = _require_int(sec, "min_component_area", ctx)
+    max_area = _require_int(sec, "max_component_area", ctx)
+    if not (1 <= min_area < max_area):
+        raise ValueError(f"'{ctx}' must satisfy 1 <= min_component_area < max_component_area")
+
+    max_stroke_w = _require_float(sec, "max_stroke_width_ratio", ctx)
+    max_dash_h = _require_float(sec, "max_dash_height_ratio", ctx)
+    max_row_fill = _require_float(sec, "max_row_fill_ratio", ctx)
+    for key, val in (
+        ("max_stroke_width_ratio", max_stroke_w),
+        ("max_dash_height_ratio", max_dash_h),
+        ("max_row_fill_ratio", max_row_fill),
+    ):
+        if not (0.0 < val <= 1.0):
+            raise ValueError(f"'{ctx}.{key}' must be in range (0, 1]")
+
+    filter_solid_borders = _require_bool(sec, "filter_solid_borders", ctx)
+    use_border_midpoint_fallback = _require_bool(sec, "use_border_midpoint_fallback", ctx)
+
+    min_lane_w = _require_float(sec, "min_lane_width_ratio", ctx)
+    max_lane_w = _require_float(sec, "max_lane_width_ratio", ctx)
+    if not (0.0 < min_lane_w < max_lane_w <= 1.0):
+        raise ValueError(
+            f"'{ctx}' must satisfy 0 < min_lane_width_ratio < max_lane_width_ratio <= 1"
+        )
+
+    road_color_bgr = _require_bgr_tuple(sec, "road_color_bgr", ctx, allow_none=True)
+    road_color_tolerance = _require_float(sec, "road_color_tolerance", ctx)
+    if road_color_tolerance <= 0.0:
+        raise ValueError(f"'{ctx}.road_color_tolerance' must be > 0")
+
+    return TrackProfileConfig(
+        polarity=polarity,
+        morph_kernel_width=morph_kernel_width,
+        contrast_threshold=contrast_threshold,
+        max_marking_saturation=max_marking_saturation,
+        min_component_area=min_area,
+        max_component_area=max_area,
+        max_stroke_width_ratio=max_stroke_w,
+        max_dash_height_ratio=max_dash_h,
+        max_row_fill_ratio=max_row_fill,
+        filter_solid_borders=filter_solid_borders,
+        use_border_midpoint_fallback=use_border_midpoint_fallback,
+        min_lane_width_ratio=min_lane_w,
+        max_lane_width_ratio=max_lane_w,
+        road_color_bgr=road_color_bgr,
+        road_color_tolerance=road_color_tolerance,
+    )
+
+
+def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
+    sec = _require_section(raw, "perception")
+    working_width = _require_int(sec, "working_width", "perception")
+    if not (160 <= working_width <= 640):
+        raise ValueError("'perception.working_width' must be in range 160..640")
+
+    resize_interpolation = _require_non_empty_str(sec, "resize_interpolation", "perception").lower()
+    if resize_interpolation not in {"area", "linear"}:
+        raise ValueError("'perception.resize_interpolation' must be 'area' or 'linear'")
+
+    roi_top = _require_float(sec, "roi_top_ratio", "perception")
+    roi_bottom = _require_float(sec, "roi_bottom_ratio", "perception")
+    if not (0.0 <= roi_top < roi_bottom <= 1.0):
+        raise ValueError("'perception' must satisfy 0 <= roi_top_ratio < roi_bottom_ratio <= 1")
+
+    roi_top_w = _require_float(sec, "roi_top_width_ratio", "perception")
+    roi_bottom_w = _require_float(sec, "roi_bottom_width_ratio", "perception")
+    if not (0.1 <= roi_top_w <= 1.0) or not (0.1 <= roi_bottom_w <= 1.0):
+        raise ValueError("'perception' ROI width ratios must be in range [0.1, 1.0]")
+
+    lookahead = _require_float(sec, "lookahead_ratio", "perception")
+    if not (0.0 <= lookahead <= 1.0):
+        raise ValueError("'perception.lookahead_ratio' must be in range [0.0, 1.0]")
+
+    blur_k = _require_int(sec, "blur_kernel_size", "perception")
+    if blur_k < 1 or blur_k % 2 == 0:
+        raise ValueError("'perception.blur_kernel_size' must be an odd integer >= 1")
+
+    num_scanlines = _require_int(sec, "num_scanlines", "perception")
+    if num_scanlines < 2:
+        raise ValueError("'perception.num_scanlines' must be >= 2")
+
+    fit_degree = _require_int(sec, "fit_degree", "perception")
+    if fit_degree not in {1, 2}:
+        raise ValueError("'perception.fit_degree' must be 1 or 2")
+
+    ema_alpha = _require_float(sec, "ema_alpha", "perception")
+    if not (0.0 < ema_alpha <= 1.0):
+        raise ValueError("'perception.ema_alpha' must be in range (0, 1]")
+
+    min_conf = _require_float(sec, "min_confidence", "perception")
+    if not (0.0 <= min_conf <= 1.0):
+        raise ValueError("'perception.min_confidence' must be in range [0, 1]")
+
+    max_coast = _require_int(sec, "max_coast_frames", "perception")
+    if max_coast < 0:
+        raise ValueError("'perception.max_coast_frames' must be >= 0")
+
+    coast_decay = _require_float(sec, "coast_decay", "perception")
+    if not (0.0 < coast_decay <= 1.0):
+        raise ValueError("'perception.coast_decay' must be in range (0, 1]")
+
+    lost_decay = _require_float(sec, "lost_decay", "perception")
+    if not (0.0 <= lost_decay <= 1.0):
+        raise ValueError("'perception.lost_decay' must be in range [0, 1]")
+
+    gating_w = _require_float(sec, "gating_width_ratio", "perception")
+    if not (0.02 < gating_w <= 1.0):
+        raise ValueError("'perception.gating_width_ratio' must be in range (0.02, 1.0]")
+
+    max_err_jump = _require_float(sec, "max_err_jump", "perception")
+    if not (0.05 <= max_err_jump <= 2.0):
+        raise ValueError("'perception.max_err_jump' must be in range [0.05, 2.0]")
+
+    reacquire_confirm_frames = _require_int(sec, "reacquire_confirm_frames", "perception")
+    if reacquire_confirm_frames < 1:
+        raise ValueError("'perception.reacquire_confirm_frames' must be >= 1")
+
+    profiles_raw = sec.get("profiles")
+    if not isinstance(profiles_raw, dict) or not profiles_raw:
+        raise ValueError("'perception.profiles' must be a non-empty mapping")
+
+    profiles: dict[str, TrackProfileConfig] = {}
+    for name, profile_data in profiles_raw.items():
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("'perception.profiles' keys must be non-empty strings")
+        profiles[name.strip()] = _parse_track_profile(name.strip(), profile_data)
+
+    default_profile = _require_non_empty_str(sec, "default_profile", "perception")
+    if default_profile not in profiles:
+        raise ValueError(
+            f"'perception.default_profile' ('{default_profile}') not found in perception.profiles"
+        )
+
+    return PerceptionConfig(
+        working_width=working_width,
+        resize_interpolation=resize_interpolation,
+        roi_top_ratio=roi_top,
+        roi_bottom_ratio=roi_bottom,
+        roi_top_width_ratio=roi_top_w,
+        roi_bottom_width_ratio=roi_bottom_w,
+        lookahead_ratio=lookahead,
+        blur_kernel_size=blur_k,
+        num_scanlines=num_scanlines,
+        fit_degree=fit_degree,
+        ema_alpha=ema_alpha,
+        min_confidence=min_conf,
+        max_coast_frames=max_coast,
+        coast_decay=coast_decay,
+        lost_decay=lost_decay,
+        gating_width_ratio=gating_w,
+        max_err_jump=max_err_jump,
+        reacquire_confirm_frames=reacquire_confirm_frames,
+        default_profile=default_profile,
+        profiles=profiles,
+    )
+
+
+def _parse_control(raw: dict[str, Any]) -> ControlConfig:
+    sec = _require_section(raw, "control")
+    kp = _require_float(sec, "kp", "control")
+    ki = _require_float(sec, "ki", "control")
+    kd = _require_float(sec, "kd", "control")
+    if kp < 0.0 or ki < 0.0 or kd < 0.0:
+        raise ValueError("'control' PID gains (kp, ki, kd) must be >= 0")
+
+    integral_limit = _require_float(sec, "integral_limit", "control")
+    if integral_limit < 0.0:
+        raise ValueError("'control.integral_limit' must be >= 0")
+
+    derivative_alpha = _require_float(sec, "derivative_alpha", "control")
+    if not (0.0 < derivative_alpha <= 1.0):
+        raise ValueError("'control.derivative_alpha' must be in range (0, 1]")
+
+    dt_min = _require_float(sec, "dt_min_s", "control")
+    nominal_dt = _require_float(sec, "nominal_dt_s", "control")
+    dt_max = _require_float(sec, "dt_max_s", "control")
+    if not (0.0 < dt_min <= nominal_dt <= dt_max):
+        raise ValueError("'control' must satisfy 0 < dt_min_s <= nominal_dt_s <= dt_max_s")
+
+    lost_i_decay = _require_float(sec, "lost_integral_decay", "control")
+    if not (0.0 <= lost_i_decay <= 1.0):
+        raise ValueError("'control.lost_integral_decay' must be in range [0, 1]")
+
+    max_wheel_step = _require_float(sec, "max_wheel_step", "control")
+    if not (0.0 < max_wheel_step <= 100.0):
+        raise ValueError("'control.max_wheel_step' must be in range (0, 100]")
+
+    min_speed = _require_float(sec, "min_speed", "control")
+    max_speed = _require_float(sec, "max_speed", "control")
+    lost_speed = _require_float(sec, "lost_lane_speed", "control")
+    if not (0.0 <= min_speed <= max_speed <= 100.0):
+        raise ValueError("'control' must satisfy 0 <= min_speed <= max_speed <= 100")
+    if not (0.0 <= lost_speed <= max_speed):
+        raise ValueError("'control' must satisfy 0 <= lost_lane_speed <= max_speed")
+
+    curvature_weight = _require_float(sec, "curvature_speed_weight", "control")
+    if curvature_weight < 0.0:
+        raise ValueError("'control.curvature_speed_weight' must be >= 0")
+
+    speed_curve_power = _require_float(sec, "speed_curve_power", "control")
+    if speed_curve_power <= 0.0:
+        raise ValueError("'control.speed_curve_power' must be > 0")
+
+    return ControlConfig(
+        kp=kp,
+        ki=ki,
+        kd=kd,
+        integral_limit=integral_limit,
+        derivative_alpha=derivative_alpha,
+        dt_min_s=dt_min,
+        dt_max_s=dt_max,
+        nominal_dt_s=nominal_dt,
+        lost_integral_decay=lost_i_decay,
+        max_wheel_step=max_wheel_step,
+        min_speed=min_speed,
+        max_speed=max_speed,
+        lost_lane_speed=lost_speed,
+        curvature_speed_weight=curvature_weight,
+        speed_curve_power=speed_curve_power,
+    )
+
+
+def _parse_overlay(raw: dict[str, Any]) -> OverlayConfig:
+    sec = _require_section(raw, "overlay")
+    color = _require_bgr_tuple(sec, "centerline_color_bgr", "overlay", allow_none=False)
+    assert color is not None
+    thickness = _require_int(sec, "centerline_thickness", "overlay")
+    radius = _require_int(sec, "lookahead_radius", "overlay")
+    show_roi = _require_bool(sec, "show_roi_guide", "overlay")
+    hud_alpha = _require_float(sec, "hud_alpha", "overlay")
+    if thickness < 1:
+        raise ValueError("'overlay.centerline_thickness' must be >= 1")
+    if radius < 1:
+        raise ValueError("'overlay.lookahead_radius' must be >= 1")
+    if not (0.0 <= hud_alpha <= 1.0):
+        raise ValueError("'overlay.hud_alpha' must be in range [0, 1]")
+
+    return OverlayConfig(
+        centerline_color_bgr=color,
+        centerline_thickness=thickness,
+        lookahead_radius=radius,
+        show_roi_guide=show_roi,
+        hud_alpha=hud_alpha,
+    )
+
+
+def _parse_recorder(raw: dict[str, Any]) -> RecorderConfig:
+    sec = _require_section(raw, "recorder")
+    output_dir = _require_non_empty_str(sec, "output_dir", "recorder")
+    codec = _require_non_empty_str(sec, "codec", "recorder")
+    if len(codec) != 4:
+        raise ValueError("'recorder.codec' must be a 4-character FourCC string")
+    queue_size = _require_int(sec, "queue_size", "recorder")
+    if queue_size < 1:
+        raise ValueError("'recorder.queue_size' must be >= 1")
+    mode = _require_non_empty_str(sec, "mode", "recorder")
+    if mode not in {"offline_lossless", "live_drop_oldest"}:
+        raise ValueError("'recorder.mode' must be 'offline_lossless' or 'live_drop_oldest'")
+
+    return RecorderConfig(
+        output_dir=output_dir,
+        codec=codec,
+        queue_size=queue_size,
+        mode=mode,
+    )
+
+
 def load_config(path: str | Path = "config.yaml") -> AppConfig:
     """Load and strictly validate AppConfig from a YAML file."""
     cfg_path = Path(path)
@@ -373,4 +769,8 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         battery=_parse_battery(raw),
         smoke_test=_parse_smoke_test(raw),
         video_file=_parse_video_file(raw),
+        perception=_parse_perception(raw),
+        control=_parse_control(raw),
+        overlay=_parse_overlay(raw),
+        recorder=_parse_recorder(raw),
     )
