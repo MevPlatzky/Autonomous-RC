@@ -38,7 +38,18 @@ class PhysicalCarBackend(CarBackend):
         battery_monitor: BatteryMonitor | None = None,
         clock: Callable[[], float] = time.monotonic,
         sleep_fn: Callable[[float], None] = time.sleep,
+        command_timeout_s: float | None = None,
     ) -> None:
+        """Compose the hardware adapters.
+
+        command_timeout_s: if set, the heartbeat stops repeating a command that the control loop
+        has not refreshed for this long (e.g. a frozen UI thread while video keeps arriving) and
+        sends neutral instead. None keeps the last command alive indefinitely.
+        """
+        if command_timeout_s is not None and command_timeout_s <= 0.0:
+            raise ValueError("command_timeout_s must be > 0 or None")
+        self._command_timeout_s = command_timeout_s
+        self._command_time = float("-inf")
         self._config = config
         self._clock = clock
         self._sleep_fn = sleep_fn
@@ -134,6 +145,10 @@ class PhysicalCarBackend(CarBackend):
         with self._lock:
             state = self._state
             desired_raw = self._desired_raw
+            stale = (
+                self._command_timeout_s is not None
+                and self._clock() - self._command_time > self._command_timeout_s
+            )
 
         if state in {_BackendState.CLOSED, _BackendState.FAULTED_STOPPED}:
             return
@@ -155,6 +170,8 @@ class PhysicalCarBackend(CarBackend):
             neutral = self._udp.neutral_raw
             self._udp.send_raw(neutral.steering, neutral.throttle)
         elif state == _BackendState.OPEN_ARMED:
+            if stale:
+                desired_raw = self._udp.neutral_raw
             self._udp.send_raw(desired_raw.steering, desired_raw.throttle)
 
     def _trigger_fault(self, reason: str) -> None:
@@ -172,6 +189,10 @@ class PhysicalCarBackend(CarBackend):
     def read_frame(self) -> FramePacket | None:
         """Return the single freshest FramePacket from LatestFrameGrabber."""
         return self._grabber.get_latest()
+
+    def wait_for_new_frame(self, last_frame_idx: int, timeout_s: float = 0.02) -> FramePacket | None:
+        """Return a frame strictly newer than last_frame_idx, or None after timeout_s."""
+        return self._grabber.wait_for_new_frame(last_frame_idx, timeout_s=timeout_s)
 
     def get_metadata(self) -> VideoMetadata:
         return self._grabber.get_metadata()
@@ -191,6 +212,7 @@ class PhysicalCarBackend(CarBackend):
             )
             self._desired_command = safe
             self._desired_raw = raw
+            self._command_time = self._clock()
         self._udp.send_raw(raw.steering, raw.throttle)
 
     def send_reverse_smoke_test(self, wheel: float = 50.0) -> None:
@@ -205,6 +227,7 @@ class PhysicalCarBackend(CarBackend):
             )
             self._desired_command = ControlCommand(wheel=safe_wheel, speed=0.0)
             self._desired_raw = raw
+            self._command_time = self._clock()
         self._udp.send_raw(raw.steering, raw.throttle)
 
     def emergency_stop(self) -> None:

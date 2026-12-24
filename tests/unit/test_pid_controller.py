@@ -92,3 +92,33 @@ def test_lost_lane_uses_safe_speed_and_decays_integral(default_config: AppConfig
     ctrl.reset()
     assert ctrl.state.integral == 0.0
     assert ctrl.state.last_timestamp is None
+
+
+def test_preview_slows_down_while_wheel_is_still_straight(default_config: AppConfig) -> None:
+    ctrl = PidSpeedController(default_config.control)
+    cruise = ctrl.compute(_lane(0.0), timestamp=0.0)
+    ctrl.reset()
+    braking = ctrl.compute(replace(_lane(0.0), preview_turn=1.0), timestamp=0.0)
+    assert braking.wheel == cruise.wheel == 50.0
+    assert braking.speed < cruise.speed
+
+
+def test_edge_bias_pushes_wheel_without_derivative_kick(default_config: AppConfig) -> None:
+    ctrl = PidSpeedController(default_config.control)
+    ctrl.compute(_lane(0.0), timestamp=0.0)
+    pushed = ctrl.compute(replace(_lane(0.0), edge_bias=0.1), timestamp=0.04)
+    assert ctrl.last_debug is not None
+    assert abs(pushed.wheel - (50.0 + 0.1 * default_config.control.kp)) < 1e-6
+    assert ctrl.last_debug.d_term == 0.0
+
+
+def test_wifi_burst_does_not_kick_derivative(default_config: AppConfig) -> None:
+    """Two frames 2 ms apart must not produce a larger D kick than a normal 20 ms step."""
+    kicks = []
+    for gap in (0.002, 0.020):
+        ctrl = PidSpeedController(default_config.control)
+        ctrl.compute(_lane(0.0), timestamp=1.0)
+        ctrl.compute(_lane(0.05), timestamp=1.0 + gap)
+        assert ctrl.last_debug is not None
+        kicks.append(ctrl.last_debug.d_term)
+    assert abs(kicks[0] - kicks[1]) < 1e-6

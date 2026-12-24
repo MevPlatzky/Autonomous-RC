@@ -21,6 +21,10 @@ if TYPE_CHECKING:
     from autonomous_rc.pipeline import PipelineRunSummary
 
 
+# Physical motion is ~0.015 m per tick, so a larger projected jump means the car cut across lanes.
+SHORTCUT_JUMP_M = 0.10
+
+
 @dataclass(frozen=True)
 class FailureLocation:
     """Pose and track arc-length where the first failure/off-track occurred."""
@@ -68,6 +72,7 @@ class EpisodeReport:
     wall_time_s: float = 0.0
     wall_fps: float = 0.0
     realtime_factor: float = 0.0
+    shortcut_events: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -172,6 +177,7 @@ class SimulatorBackend(CarBackend):
         self._hint_idx: int | None = None
         self._prev_s_m = 0.0
         self._total_progress_m = 0.0
+        self._shortcut_events = 0
         self._laps_completed = 0
         self._lap_times_s: list[float] = []
         self._last_lap_time_s = 0.0
@@ -240,6 +246,7 @@ class SimulatorBackend(CarBackend):
         self._prev_xy = (x0, y0)
         self._distance_m = 0.0
         self._total_progress_m = 0.0
+        self._shortcut_events = 0
         self._laps_completed = 0
         self._lap_times_s = []
         self._last_lap_time_s = 0.0
@@ -308,7 +315,11 @@ class SimulatorBackend(CarBackend):
         elif ds > half_len:
             ds -= self._track.length_m
         self._prev_s_m = proj.s_m
-        self._total_progress_m += ds
+        if abs(ds) > SHORTCUT_JUMP_M:
+            # Jumped to another part of the loop: count it, but never credit it as lap progress.
+            self._shortcut_events += 1
+        else:
+            self._total_progress_m += ds
 
         completed_now = int(self._total_progress_m // self._track.length_m)
         while self._laps_completed < completed_now:
@@ -508,6 +519,7 @@ class SimulatorBackend(CarBackend):
             wall_time_s=round(wall_time_s, 3),
             wall_fps=round(wall_fps, 1),
             realtime_factor=round(rt_factor, 2),
+            shortcut_events=self._shortcut_events,
         )
 
     def close(self) -> None:

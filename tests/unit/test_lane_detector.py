@@ -184,3 +184,115 @@ def test_single_frame_jump_rejected_to_coasting_then_confirmed(
     assert confirmed.status == TrackingStatus.TRACKING
     assert confirmed.lateral_error > still_wait.lateral_error
     assert abs(confirmed.lateral_error - still_wait.lateral_error) < 0.35
+
+
+_PINK = (150, 121, 195)
+_INK_ON_PINK = (36, 22, 55)  # measured on the real pink board: dark, yet highly saturated
+_SIGN_BLUE = (117, 21, 30)
+
+
+def _turn_frame(*, sign_bgr: tuple[int, int, int] | None = None, with_dashes: bool = True) -> np.ndarray:
+    """Pink board, right turn: the left border rises and then crosses the whole view."""
+    frame = np.full((360, 640, 3), _PINK, dtype=np.uint8)
+    frame[:200] = (110, 120, 130)
+    rail = np.array([[90, 356], [220, 285], [300, 262], [400, 256], [639, 262]], dtype=np.int32)
+    cv2.polylines(frame, [rail.reshape(-1, 1, 2)], False, _INK_ON_PINK, 5, cv2.LINE_AA)
+    if with_dashes:
+        cv2.line(frame, (300, 350), (312, 335), _INK_ON_PINK, 9, cv2.LINE_AA)
+        cv2.line(frame, (326, 318), (340, 306), _INK_ON_PINK, 7, cv2.LINE_AA)
+    if sign_bgr is not None:
+        for x in (352, 366, 380):
+            cv2.rectangle(frame, (x, 212), (x + 7, 240), sign_bgr, -1)
+    return frame
+
+
+@pytest.mark.parametrize("sign_bgr", [_SIGN_BLUE, (20, 20, 20)])
+def test_nothing_beyond_a_crossing_border_is_selected(
+    default_config: AppConfig, sign_bgr: tuple[int, int, int]
+) -> None:
+    """Regression for the reported bug: the centerline jumped over the border onto a sign."""
+    detector = LaneDetector(default_config.perception, profile_name="pink_board_black_dash")
+    frame = _turn_frame(sign_bgr=sign_bgr)
+    for i in range(6):
+        est = detector.detect(FramePacket(i * 0.04, i, frame))
+    assert est.status == TrackingStatus.TRACKING
+    assert min(y for _, y in est.centerline_points) > 256
+    assert len(est.left_border_points) + len(est.right_border_points) > 20
+
+
+def test_off_hue_sign_rejected_but_saturated_ink_kept(default_config: AppConfig) -> None:
+    detector = LaneDetector(default_config.perception, profile_name="pink_board_black_dash")
+    masks = {}
+    for name, color in (("ink", _INK_ON_PINK), ("sign", _SIGN_BLUE), ("black", (20, 20, 20))):
+        frame = np.full((85, 360, 3), _PINK, dtype=np.uint8)
+        cv2.rectangle(frame, (176, 40), (183, 60), color, -1)
+        detector.reset()
+        detector._road_bgr = np.array(_PINK, dtype=np.float64)
+        trap, rows = detector._get_trapezoid_mask(85, 360)
+        masks[name] = np.count_nonzero(detector._segment_markings(frame, trap, rows)[0])
+    assert masks["ink"] > 50 and masks["black"] > 50
+    assert masks["sign"] == 0
+
+
+def test_white_dashes_on_dark_mat_are_not_off_hue(default_config: AppConfig) -> None:
+    """Rescaling a dark tinted road up to white must not make neutral white paint look colored."""
+    detector = LaneDetector(default_config.perception, profile_name="dark_mat_white_dash")
+    frame = np.full((85, 360, 3), (48, 36, 30), dtype=np.uint8)
+    cv2.rectangle(frame, (176, 40), (183, 60), (235, 238, 240), -1)
+    detector._road_bgr = np.array((48, 36, 30), dtype=np.float64)
+    trap, rows = detector._get_trapezoid_mask(85, 360)
+    assert np.count_nonzero(detector._segment_markings(frame, trap, rows)[0]) > 50
+
+
+def test_single_border_steers_into_the_turn_when_dashes_vanish(default_config: AppConfig) -> None:
+    for flip in (False, True):
+        detector = LaneDetector(default_config.perception, profile_name="pink_board_black_dash")
+        first, blind = _turn_frame(), _turn_frame(with_dashes=False)
+        if flip:
+            first, blind = first[:, ::-1].copy(), blind[:, ::-1].copy()
+        detector.detect(FramePacket(0.0, 0, first))
+        for i in range(1, 12):
+            est = detector.detect(FramePacket(i * 0.04, i, blind))
+        assert est.status == TrackingStatus.TRACKING
+        assert est.used_border_fallback is True
+        assert (est.lateral_error < -0.2) if flip else (est.lateral_error > 0.2)
+
+
+def test_preview_and_edge_push(default_config: AppConfig) -> None:
+    detector = LaneDetector(default_config.perception, profile_name="pink_board_black_dash")
+    for i in range(12):
+        turn = detector.detect(FramePacket(i * 0.04, i, _turn_frame()))
+    assert turn.preview_turn > 0.5
+    assert 0.0 < turn.edge_bias <= default_config.perception.edge_bias_max  # pushes into the right turn
+
+    detector = LaneDetector(default_config.perception, profile_name="white_board_black_dash")
+    straight = detector.detect(FramePacket(0.0, 0, make_white_board_frame()))
+    assert straight.preview_turn < 0.3
+    assert abs(straight.edge_bias) < 0.03
+
+
+def test_road_color_reference_freezes_when_leaving_the_board(default_config: AppConfig) -> None:
+    detector = LaneDetector(default_config.perception, profile_name="pink_board_black_dash")
+    for i in range(5):
+        detector.detect(FramePacket(i * 0.04, i, make_pink_board_frame()))
+    learned = detector._road_bgr.copy()
+    assert np.allclose(learned, (175, 130, 195), atol=12)
+    floor = np.full((360, 640, 3), (60, 62, 65), dtype=np.uint8)
+    for i in range(5, 11):
+        detector.detect(FramePacket(i * 0.04, i, floor))
+    assert np.allclose(detector._road_bgr, learned)
+
+
+def test_detection_is_independent_of_camera_resolution(default_config: AppConfig) -> None:
+    """Kernels and area limits run on a fixed working width, so 720p must match 360p."""
+    frame = _turn_frame()
+    results = []
+    for size in ((640, 360), (1280, 720), (1920, 1080)):
+        detector = LaneDetector(default_config.perception, profile_name="pink_board_black_dash")
+        image = cv2.resize(frame, size, interpolation=cv2.INTER_LINEAR)
+        results.append(detector.detect(FramePacket(0.0, 0, image)))
+    assert all(r.status == TrackingStatus.TRACKING for r in results)
+    for r in results[1:]:
+        assert abs(r.lateral_error - results[0].lateral_error) < 0.05
+        assert abs(r.preview_turn - results[0].preview_turn) < 0.1
+        assert bool(r.left_border_points) == bool(results[0].left_border_points)

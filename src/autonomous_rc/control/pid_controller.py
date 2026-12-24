@@ -70,7 +70,10 @@ class PidSpeedController:
             error = 0.0
         if not math.isfinite(curvature):
             curvature = 0.0
+        edge_bias = float(lane.edge_bias) if lane.valid and math.isfinite(lane.edge_bias) else 0.0
         error = max(-1.0, min(1.0, error))
+        # The edge push shifts only the proportional target; I and D see the pure lane error.
+        biased_error = max(-1.0, min(1.0, error + edge_bias))
 
         if lane.status == TrackingStatus.LOST:
             self._state.integral *= cfg.lost_integral_decay
@@ -87,12 +90,13 @@ class PidSpeedController:
                     )
             else:
                 self._state.integral = 0.0
-            raw_deriv = (error - self._state.prev_error) / dt
+            # Wi-Fi bursts deliver frames a few ms apart; a floor on dt keeps D from kicking the wheel.
+            raw_deriv = (error - self._state.prev_error) / max(dt, cfg.derivative_dt_min_s)
 
         alpha = cfg.derivative_alpha
         d_filtered = alpha * raw_deriv + (1.0 - alpha) * self._state.prev_derivative
 
-        p_term = cfg.kp * error
+        p_term = cfg.kp * biased_error
         i_term = max(-cfg.integral_limit, min(cfg.integral_limit, cfg.ki * self._state.integral))
         d_term = cfg.kd * d_filtered
 
@@ -110,7 +114,10 @@ class PidSpeedController:
 
         steer_norm = abs(wheel - 50.0) / 50.0
         curv_norm = cfg.curvature_speed_weight * abs(curvature)
-        turn_factor = min(1.0, max(steer_norm, abs(error), curv_norm))
+        # Far-point preview affects speed only, so braking starts before the wheel turns.
+        preview = float(lane.preview_turn) if math.isfinite(lane.preview_turn) else 0.0
+        preview_norm = cfg.preview_speed_weight * max(0.0, preview)
+        turn_factor = min(1.0, max(steer_norm, abs(error), curv_norm, preview_norm))
 
         if lane.status == TrackingStatus.LOST:
             speed = cfg.lost_lane_speed

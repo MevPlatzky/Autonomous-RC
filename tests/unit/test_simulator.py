@@ -262,3 +262,16 @@ def test_real_rectified_track_from_manifest(default_config: AppConfig, repo_root
     d = rep.to_dict()
     assert d["track"] == "pink_70x100"
     assert "off_track_count" in d and "off_track_seconds" in d and "tracking_pct" in d
+
+
+def test_shortcut_across_lanes_is_counted_and_not_credited(default_config: AppConfig) -> None:
+    with SimulatorBackend(default_config, track_name="dark_mat", direction="ccw", seed=0) as backend:
+        track = backend.track
+        far = len(track.centerline_xy) // 3
+        x, y = (float(v) for v in track.centerline_xy[far])
+        backend._physics.reset(x, y, 0.0)
+        backend._record_metrics()
+        report = backend.build_report()
+    assert report.shortcut_events == 1
+    assert report.progress_laps == 0.0
+    assert report.to_dict()["shortcut_events"] == 1

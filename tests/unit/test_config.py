@@ -27,13 +27,13 @@ def test_load_default_config(repo_root: Path) -> None:
     assert cfg.car.rtsp_transport == "udp"
     assert cfg.car.rtsp_buffer_size == 1
     assert len(cfg.protocol.base_packet_bytes) == 16
-    assert cfg.steering.center_byte == 128
-    assert cfg.steering.left_max_offset == 64
-    assert cfg.steering.right_max_offset == 64
+    assert cfg.steering.center_byte == 113
+    assert cfg.steering.left_max_offset == 60
+    assert cfg.steering.right_max_offset == 85
     assert cfg.steering.invert is False
     assert cfg.throttle.stop_byte == 128
     assert cfg.throttle.min_effective_byte == 138
-    assert cfg.throttle.max_effective_byte == 152
+    assert cfg.throttle.max_effective_byte == 155
     assert cfg.safety.watchdog_timeout_ms == 500.0
     assert cfg.battery.full_until_minutes < cfg.battery.medium_until_minutes
 
@@ -54,6 +54,46 @@ def test_load_default_config(repo_root: Path) -> None:
     assert cfg.control.min_speed < cfg.control.max_speed
     assert cfg.overlay.centerline_color_bgr == (0, 255, 255)
     assert cfg.recorder.mode == "offline_lossless"
+
+
+def test_border_and_preview_keys_are_optional_with_defaults(repo_root: Path, tmp_path: Path) -> None:
+    raw = _read_raw_yaml(repo_root)
+    assert "border_tracking" not in raw["perception"]
+    cfg = load_config(repo_root / "config.yaml")
+    assert cfg.perception.border_tracking is True
+    assert cfg.perception.profiles["pink_board_black_dash"].max_chroma_residual == 50.0
+    assert cfg.control.derivative_dt_min_s == 0.02
+
+    # The tuned file spells the same values out, so both files behave alike.
+    tuned = load_config(repo_root / "config.tuned.yaml")
+    assert tuned.control.preview_speed_weight == cfg.control.preview_speed_weight
+    assert tuned.perception.edge_bias_max == cfg.perception.edge_bias_max
+    assert tuned.overlay.border_color_bgr == cfg.overlay.border_color_bgr
+
+    raw["perception"]["profiles"]["white_board_black_dash"]["max_chroma_residual"] = None
+    assert load_config(_write_yaml(tmp_path, raw)).perception.profiles[
+        "white_board_black_dash"
+    ].max_chroma_residual is None
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "bad_value"),
+    [
+        ("perception", "border_kernel_height", 4),
+        ("perception", "horizon_ratio", 0.9),
+        ("perception", "edge_bias_max", 0.9),
+        ("control", "preview_speed_weight", -1.0),
+        ("control", "derivative_dt_min_s", 0.0),
+        ("overlay", "border_color_bgr", [0, 300, 0]),
+    ],
+)
+def test_invalid_optional_keys_rejected(
+    repo_root: Path, tmp_path: Path, section: str, key: str, bad_value: object
+) -> None:
+    raw = _read_raw_yaml(repo_root)
+    raw[section][key] = bad_value
+    with pytest.raises(ValueError):
+        load_config(_write_yaml(tmp_path, raw))
 
 
 def test_missing_config_raises_file_not_found(tmp_path: Path) -> None:

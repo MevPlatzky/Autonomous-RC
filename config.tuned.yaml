@@ -69,6 +69,14 @@ perception:
   gating_width_ratio: 0.22
   max_err_jump: 0.3
   reacquire_confirm_frames: 3
+  border_tracking: true
+  border_kernel_height: 15
+  border_min_width_ratio: 0.2
+  single_border_fallback: true
+  horizon_ratio: 0.47
+  focal_ratio: 0.383
+  edge_margin_ratio: 0.55
+  edge_bias_max: 0.15
   default_profile: white_board_black_dash
   profiles:
     dark_mat_white_dash:
@@ -87,6 +95,7 @@ perception:
       max_lane_width_ratio: 0.85
       road_color_bgr: null
       road_color_tolerance: 45.0
+      max_chroma_residual: 50.0
     white_board_black_dash:
       polarity: dark_on_light
       morph_kernel_width: 19
@@ -103,6 +112,7 @@ perception:
       max_lane_width_ratio: 0.78
       road_color_bgr: null
       road_color_tolerance: 45.0
+      max_chroma_residual: 50.0
     pink_board_black_dash:
       polarity: dark_on_light
       morph_kernel_width: 19
@@ -119,6 +129,7 @@ perception:
       max_lane_width_ratio: 0.78
       road_color_bgr: null
       road_color_tolerance: 55.0
+      max_chroma_residual: 50.0
     light_on_dark:
       polarity: light_on_dark
       morph_kernel_width: 21
@@ -135,6 +146,7 @@ perception:
       max_lane_width_ratio: 0.85
       road_color_bgr: null
       road_color_tolerance: 45.0
+      max_chroma_residual: 50.0
     dark_on_light:
       polarity: dark_on_light
       morph_kernel_width: 19
@@ -151,6 +163,7 @@ perception:
       max_lane_width_ratio: 0.8
       road_color_bgr: null
       road_color_tolerance: 45.0
+      max_chroma_residual: 50.0
 control:
   kp: 133.151
   ki: 0.0
@@ -167,6 +180,8 @@ control:
   lost_lane_speed: 15.0
   curvature_speed_weight: 1.328
   speed_curve_power: 0.403
+  preview_speed_weight: 0.5
+  derivative_dt_min_s: 0.02
 overlay:
   centerline_color_bgr:
   - 0
@@ -176,6 +191,10 @@ overlay:
   lookahead_radius: 7
   show_roi_guide: true
   hud_alpha: 0.55
+  border_color_bgr:
+  - 255
+  - 255
+  - 0
 recorder:
   output_dir: runs
   codec: mp4v

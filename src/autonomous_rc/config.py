@@ -99,6 +99,7 @@ class TrackProfileConfig:
     max_lane_width_ratio: float
     road_color_bgr: tuple[int, int, int] | None
     road_color_tolerance: float
+    max_chroma_residual: float | None = 50.0
 
 
 @dataclass(frozen=True)
@@ -123,6 +124,14 @@ class PerceptionConfig:
     reacquire_confirm_frames: int
     default_profile: str
     profiles: dict[str, TrackProfileConfig]
+    border_tracking: bool = True
+    border_kernel_height: int = 15
+    border_min_width_ratio: float = 0.20
+    single_border_fallback: bool = True
+    horizon_ratio: float = 0.47
+    focal_ratio: float = 0.383
+    edge_margin_ratio: float = 0.55
+    edge_bias_max: float = 0.15
 
 
 @dataclass(frozen=True)
@@ -142,6 +151,8 @@ class ControlConfig:
     lost_lane_speed: float
     curvature_speed_weight: float
     speed_curve_power: float
+    preview_speed_weight: float = 0.5
+    derivative_dt_min_s: float = 0.02
 
 
 @dataclass(frozen=True)
@@ -151,6 +162,7 @@ class OverlayConfig:
     lookahead_radius: int
     show_roi_guide: bool
     hud_alpha: float
+    border_color_bgr: tuple[int, int, int] = (255, 255, 0)
 
 
 @dataclass(frozen=True)
@@ -250,6 +262,14 @@ def _require_bool(section: dict[str, Any], key: str, section_name: str) -> bool:
     if not isinstance(val, bool):
         raise ValueError(f"'{section_name}.{key}' must be a boolean")
     return val
+
+
+def _optional_float(section: dict[str, Any], key: str, section_name: str, default: float) -> float:
+    return _require_float(section, key, section_name) if key in section else default
+
+
+def _optional_bool(section: dict[str, Any], key: str, section_name: str, default: bool) -> bool:
+    return _require_bool(section, key, section_name) if key in section else default
 
 
 def _require_bgr_tuple(
@@ -548,6 +568,13 @@ def _parse_track_profile(name: str, sec: Any) -> TrackProfileConfig:
     if road_color_tolerance <= 0.0:
         raise ValueError(f"'{ctx}.road_color_tolerance' must be > 0")
 
+    residual_raw = sec.get("max_chroma_residual", 50.0)
+    max_chroma_residual = (
+        None if residual_raw is None else _require_float({"max_chroma_residual": residual_raw}, "max_chroma_residual", ctx)
+    )
+    if max_chroma_residual is not None and max_chroma_residual <= 0.0:
+        raise ValueError(f"'{ctx}.max_chroma_residual' must be null or > 0")
+
     return TrackProfileConfig(
         polarity=polarity,
         morph_kernel_width=morph_kernel_width,
@@ -564,6 +591,7 @@ def _parse_track_profile(name: str, sec: Any) -> TrackProfileConfig:
         max_lane_width_ratio=max_lane_w,
         road_color_bgr=road_color_bgr,
         road_color_tolerance=road_color_tolerance,
+        max_chroma_residual=max_chroma_residual,
     )
 
 
@@ -651,6 +679,27 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
             f"'perception.default_profile' ('{default_profile}') not found in perception.profiles"
         )
 
+    border_kernel_height = (
+        _require_int(sec, "border_kernel_height", "perception") if "border_kernel_height" in sec else 15
+    )
+    if border_kernel_height < 3 or border_kernel_height % 2 == 0:
+        raise ValueError("'perception.border_kernel_height' must be an odd integer >= 3")
+    border_min_width = _optional_float(sec, "border_min_width_ratio", "perception", 0.20)
+    if not (0.05 <= border_min_width <= 1.0):
+        raise ValueError("'perception.border_min_width_ratio' must be in range [0.05, 1.0]")
+    horizon_ratio = _optional_float(sec, "horizon_ratio", "perception", 0.47)
+    if not (0.0 <= horizon_ratio < roi_top):
+        raise ValueError("'perception.horizon_ratio' must be >= 0 and above roi_top_ratio")
+    focal_ratio = _optional_float(sec, "focal_ratio", "perception", 0.383)
+    if focal_ratio <= 0.0:
+        raise ValueError("'perception.focal_ratio' must be > 0")
+    edge_margin = _optional_float(sec, "edge_margin_ratio", "perception", 0.55)
+    if not (0.0 < edge_margin <= 1.0):
+        raise ValueError("'perception.edge_margin_ratio' must be in range (0, 1]")
+    edge_bias_max = _optional_float(sec, "edge_bias_max", "perception", 0.15)
+    if not (0.0 <= edge_bias_max <= 0.5):
+        raise ValueError("'perception.edge_bias_max' must be in range [0, 0.5]")
+
     return PerceptionConfig(
         working_width=working_width,
         resize_interpolation=resize_interpolation,
@@ -672,6 +721,14 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
         reacquire_confirm_frames=reacquire_confirm_frames,
         default_profile=default_profile,
         profiles=profiles,
+        border_tracking=_optional_bool(sec, "border_tracking", "perception", True),
+        border_kernel_height=border_kernel_height,
+        border_min_width_ratio=border_min_width,
+        single_border_fallback=_optional_bool(sec, "single_border_fallback", "perception", True),
+        horizon_ratio=horizon_ratio,
+        focal_ratio=focal_ratio,
+        edge_margin_ratio=edge_margin,
+        edge_bias_max=edge_bias_max,
     )
 
 
@@ -721,6 +778,13 @@ def _parse_control(raw: dict[str, Any]) -> ControlConfig:
     if speed_curve_power <= 0.0:
         raise ValueError("'control.speed_curve_power' must be > 0")
 
+    preview_weight = _optional_float(sec, "preview_speed_weight", "control", 0.5)
+    if preview_weight < 0.0:
+        raise ValueError("'control.preview_speed_weight' must be >= 0")
+    deriv_dt_min = _optional_float(sec, "derivative_dt_min_s", "control", 0.02)
+    if deriv_dt_min <= 0.0:
+        raise ValueError("'control.derivative_dt_min_s' must be > 0")
+
     return ControlConfig(
         kp=kp,
         ki=ki,
@@ -737,6 +801,8 @@ def _parse_control(raw: dict[str, Any]) -> ControlConfig:
         lost_lane_speed=lost_speed,
         curvature_speed_weight=curvature_weight,
         speed_curve_power=speed_curve_power,
+        preview_speed_weight=preview_weight,
+        derivative_dt_min_s=deriv_dt_min,
     )
 
 
@@ -755,12 +821,18 @@ def _parse_overlay(raw: dict[str, Any]) -> OverlayConfig:
     if not (0.0 <= hud_alpha <= 1.0):
         raise ValueError("'overlay.hud_alpha' must be in range [0, 1]")
 
+    border_color = (
+        _require_bgr_tuple(sec, "border_color_bgr", "overlay") if "border_color_bgr" in sec else (255, 255, 0)
+    )
+    assert border_color is not None
+
     return OverlayConfig(
         centerline_color_bgr=color,
         centerline_thickness=thickness,
         lookahead_radius=radius,
         show_roi_guide=show_roi,
         hud_alpha=hud_alpha,
+        border_color_bgr=border_color,
     )
 
 

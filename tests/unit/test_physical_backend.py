@@ -35,6 +35,7 @@ def _make_backend(
     *,
     cap: FakeVideoCapture,
     clock: FakeClock,
+    command_timeout_s: float | None = None,
 ) -> tuple[PhysicalCarBackend, MockUdpTransport]:
     cfg = _fast_config(default_config)
     transport = MockUdpTransport()
@@ -53,6 +54,7 @@ def _make_backend(
         battery_monitor=battery,
         clock=clock,
         sleep_fn=lambda _: None,
+        command_timeout_s=command_timeout_s,
     )
     return backend, transport
 
@@ -69,10 +71,31 @@ def test_heartbeat_keeps_resending_active_command(default_config: AppConfig) -> 
         packets = [pkt for pkt, _ in transport.snapshot()]
         assert len(packets) >= 3
         for pkt in packets:
-            assert pkt[9] == 160  # 128 + 0.5 * 64
+            assert pkt[9] == 156  # 113 + 0.5 * 85
             assert pkt[10] == default_config.throttle.max_effective_byte  # max_effective_byte
 
     assert transport.closed is True
+
+
+def test_stale_command_becomes_neutral_only_when_timeout_enabled(default_config: AppConfig) -> None:
+    """Frozen control loop with live video: the heartbeat must not keep driving the car."""
+    for timeout, expected_throttle in ((0.3, 128), (None, default_config.throttle.max_effective_byte)):
+        clock = FakeClock()
+        cap = FakeVideoCapture(frames=[make_test_frame(1)], loop=True, read_delay_s=0.005)
+        backend, transport = _make_backend(default_config, cap=cap, clock=clock, command_timeout_s=timeout)
+        with backend:
+            backend.send_command(ControlCommand(wheel=75.0, speed=100.0))
+            clock.advance(0.4)
+            time.sleep(0.05)
+            assert backend.is_faulted is False
+            transport.clear()
+            time.sleep(0.06)
+            packets = [pkt for pkt, _ in transport.snapshot()]
+            assert packets and all(pkt[10] == expected_throttle for pkt in packets)
+            if timeout is not None:
+                assert all(pkt[9] == 113 for pkt in packets)
+                backend.send_command(ControlCommand(wheel=50.0, speed=100.0))
+                assert transport.snapshot()[-1][0][10] == default_config.throttle.max_effective_byte
 
 
 def test_watchdog_triggers_stop_burst_on_frame_stall(default_config: AppConfig) -> None:
@@ -105,7 +128,7 @@ def test_watchdog_triggers_stop_burst_on_frame_stall(default_config: AppConfig) 
 
         packets = [pkt for pkt, _ in transport.snapshot()]
         assert len(packets) >= 5
-        assert all(pkt[9] == 128 and pkt[10] == 128 for pkt in packets[-5:])
+        assert all(pkt[9] == 113 and pkt[10] == 128 for pkt in packets[-5:])
 
         # Faulted backend must refuse new forward or reverse motion
         transport.clear()
@@ -131,7 +154,7 @@ def test_emergency_stop_rearm_reverse_and_battery_reset(default_config: AppConfi
         assert backend.is_estopped is True
         burst = [pkt for pkt, _ in transport.snapshot()]
         assert len(burst) >= 5
-        assert all(pkt[9] == 128 and pkt[10] == 128 for pkt in burst)
+        assert all(pkt[9] == 113 and pkt[10] == 128 for pkt in burst)
 
         # Cannot move while ESTOPPED
         transport.clear()
@@ -161,5 +184,5 @@ def test_context_manager_sends_stop_burst_on_unhandled_exception(default_config:
 
     tail = [pkt for pkt, _ in transport.snapshot()]
     assert len(tail) >= 5
-    assert all(pkt[9] == 128 and pkt[10] == 128 for pkt in tail[-5:])
+    assert all(pkt[9] == 113 and pkt[10] == 128 for pkt in tail[-5:])
     assert transport.closed is True

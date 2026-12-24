@@ -30,6 +30,11 @@ class LaneEstimate:
     total_scanlines: int
     profile_name: str
     used_border_fallback: bool = False
+    left_border_points: tuple[tuple[int, int], ...] = ()
+    right_border_points: tuple[tuple[int, int], ...] = ()
+    edge_bias: float = 0.0  # > 0 pushes right (left border too close), < 0 pushes left
+    preview_turn: float = 0.0  # [0, 1] sharpness/proximity of the upcoming turn (speed only)
+    preview_point: tuple[int, int] | None = None
 
 
 @dataclass(frozen=True)

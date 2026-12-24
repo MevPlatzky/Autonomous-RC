@@ -45,6 +45,18 @@ class OverlayRenderer:
             x1, y1, x2, y2 = lane.roi_box
             cv2.rectangle(out, (x1, y1), (x2 - 1, y2 - 1), (120, 120, 120), 1)
 
+        # Solid lane borders (drawn first so the yellow centerline stays on top)
+        for border in (lane.left_border_points, lane.right_border_points):
+            if len(border) >= 2:
+                cv2.polylines(
+                    out,
+                    [np.array(border, dtype=np.int32).reshape((-1, 1, 2))],
+                    isClosed=False,
+                    color=self._cfg.border_color_bgr,
+                    thickness=max(1, self._cfg.centerline_thickness // 2),
+                    lineType=cv2.LINE_AA,
+                )
+
         # Draw prominent yellow centerline, lookahead point & lateral error vector
         center_x = w // 2
         if lane.valid and lane.centerline_points:
@@ -86,6 +98,9 @@ class OverlayRenderer:
                 1,
                 cv2.LINE_AA,
             )
+
+        if lane.valid and lane.preview_point is not None:
+            cv2.circle(out, lane.preview_point, max(3, self._cfg.lookahead_radius // 2), (0, 140, 255), -1, cv2.LINE_AA)
 
         # Blend ONLY the small top HUD strip for high CPU throughput on 1080p frames
         hud_h = max(44, min(72, int(h * 0.09)))
