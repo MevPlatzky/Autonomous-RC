@@ -68,6 +68,38 @@ def test_polarity_inversion(default_config: AppConfig) -> None:
     assert client.map_reverse_smoke_test() == 138
 
 
+def test_asymmetric_steering_mapping(default_config: AppConfig) -> None:
+    asym_cfg = replace(
+        default_config,
+        steering=replace(
+            default_config.steering,
+            left_max_offset=64,
+            right_max_offset=40,
+            invert=False,
+        ),
+    )
+    client = UdpCommandClient(asym_cfg, transport=MockUdpTransport(), sleep_fn=lambda _: None)
+
+    assert client.map_steering(0.0) == 64
+    assert client.map_steering(25.0) == 96
+    assert client.map_steering(50.0) == 128
+    assert client.map_steering(75.0) == 148
+    assert client.map_steering(100.0) == 168
+
+    pkt = client.build_packet(client.map_steering(100.0), client.map_throttle(0.0))
+    _verify_xor_checksum(pkt)
+
+    inv_asym_cfg = replace(
+        asym_cfg,
+        steering=replace(asym_cfg.steering, invert=True),
+    )
+    inv_client = UdpCommandClient(inv_asym_cfg, transport=MockUdpTransport(), sleep_fn=lambda _: None)
+
+    assert inv_client.map_steering(0.0) == 192
+    assert inv_client.map_steering(50.0) == 128
+    assert inv_client.map_steering(100.0) == 88
+
+
 def test_send_stop_burst_dispatches_ten_neutral_packets(default_config: AppConfig) -> None:
     sleeps: list[float] = []
     transport = MockUdpTransport()

@@ -77,7 +77,7 @@ Given a live FPV video stream from a mini Wi-Fi RC car, autonomously compute nor
 | IP / UDP Control Port | `172.16.11.1` / `23458` |
 | RTSP Stream Default | `rtsp://172.16.11.1/live/ch00_1` |
 | Packet Length | Fixed 16 bytes (`ca 47 d5 00 00 00 00 00 66 ST TH 80 00 00 CS 99`) |
-| Steering Byte (`offset 9`) | `0..255`, `0x80` (128) = center, default safe range `64..192` |
+| Steering Byte (`offset 9`) | `0..255`, `center_byte = 128` (`0x80`), separate `left_max_offset` / `right_max_offset` (default `64` / `64`) |
 | Throttle Byte (`offset 10`) | `0..255`, `0x80` (128) = stop, default gentle fwd `134..138`, rev test `118` |
 | XOR Checksum (`offset 14`) | `packet[9] ^ packet[10] ^ packet[11]` |
 | Keep-Alive / Stop Burst | `50 ms` (~20 Hz) / 10x neutral-stop packets spaced `50 ms` apart |
@@ -85,6 +85,24 @@ Given a live FPV video stream from a mini Wi-Fi RC car, autonomously compute nor
 
 ### 4.2 Unified Software Contracts
 See `specs/001-foundation-smoke-test/contracts/backend-contracts.md` and `src/autonomous_rc/core/`.
+
+### 4.3 Empirically Verified Hardware Findings (Phase 1 Smoke Test)
+Recorded on the project's physical Wi-Fi FPV RC car on 2026-12-24; guides Phase 2 (CV/PID) and Phase 3 (FPV Simulator):
+
+- **Available RTSP Stream**: Only `rtsp://172.16.11.1/live/ch00_1` is exposed. Candidate sub-streams `ch00_0` and `ch01_1` both return `454 Session Not Found`. Keep `car.rtsp_url` set to `ch00_1`.
+- **Resolution & Effective Frame Rate**: Native resolution is **`1280 x 720`**. Sustained effective recording rate is **~25.3 FPS** (`127` frames in `5.02 s`, `runs/smoke_test_20261224_172830/sample.mp4`), compared to ~`39.1–39.6 FPS` reported during short initial `--probe-streams` bursts / SDP negotiation. Phase 2 timing assumptions and Phase 3 simulator frame pacing MUST target ~25 FPS.
+- **Control Polarity & Safety**: Default `steering.invert: false` and `throttle.invert: false` match physical `W`/`S` and `A`/`D` motion. Emergency Stop (`X`) and Re-arm (`E`) were verified working on hardware.
+- **Asymmetric Steering Geometry**: At neutral (`center_byte = 128`), the car tracks straight, but physical right turns are noticeably sharper than left turns. `config.yaml` and `UdpCommandClient.map_steering()` expose separate `steering.left_max_offset` and `steering.right_max_offset` limits so right deflection can be tuned independently without shifting neutral.
+- **Battery Capacity**: Physical battery is **LiPo 3.7V 100mAh (0.37Wh)** — modest capacity under simultaneous Wi-Fi video streaming and motor load. Default runtime thresholds (`battery.full_until_minutes` / `medium_until_minutes`) should be empirically recalibrated after timing a real discharge.
+- **RTSP-over-UDP Stability & Packet Loss Risk (CRITICAL)**: During a second capture (`runs/smoke_test_20261224_172855/sample.mp4`), severe RTP packet loss (`RTP: PT=60: bad cseq`, H.264 decode errors `cbp too large` / `error while decoding MB`) stalled video delivery to `2` frames in `7.53 s` (`0.27 FPS`). Mitigations required across phases:
+  1. Keep the `>500 ms` fail-safe watchdog active so stream freezes immediately stop the car.
+  2. Benchmark `car.rtsp_transport: "tcp"` vs. `"udp"` in `config.yaml` before Phase 5 autonomous runs to quantify the latency-vs-stability trade-off on the actual classroom Wi-Fi environment.
+  3. Add clear structured logging for stream drops, decode stalls, and recovery events in Phase 2+ / Phase 5.
+- **Camera Geometry & Optical Analysis (`runs/smoke_test_20261224_172830/sample.mp4`)**:
+  - *Pitch & ROI*: Low camera mount with near-horizontal pitch; usable road/surface occupies roughly the **lower 40–45%** of the frame while the upper 55–60% is background clutter (informs Phase 2 ROI crop and Phase 3 simulator camera pitch).
+  - *Lens Distortion*: Noticeable wide-angle barrel distortion (wide horizontal FOV helps spot upcoming turns early; straight edges curve slightly near frame borders).
+  - *Exposure & Sharpness*: Well-exposed indoor luminance (`mean=102.7/255`, `std=44.9`, `dark<25=5.9%`, `clipped>235=0.7%`, `Laplacian var=969.7`) with mild specular sheen on smooth surfaces.
+  - *Suspected Horizontal Mirroring (VERIFY BEFORE PHASE 2)*: Text and laptop UI elements visible in the sample clip appear horizontally flipped (left-to-right mirrored). Verify physically with a quick left/right hand check on the live feed; if confirmed, add a configurable `camera.flip_horizontal` option in Phase 2 so CV lateral error signs match real steering directions.
 
 ---
 

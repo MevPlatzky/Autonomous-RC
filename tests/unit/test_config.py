@@ -28,6 +28,8 @@ def test_load_default_config(repo_root: Path) -> None:
     assert cfg.car.rtsp_buffer_size == 1
     assert len(cfg.protocol.base_packet_bytes) == 16
     assert cfg.steering.center_byte == 128
+    assert cfg.steering.left_max_offset == 64
+    assert cfg.steering.right_max_offset == 64
     assert cfg.steering.invert is False
     assert cfg.throttle.stop_byte == 128
     assert cfg.safety.watchdog_timeout_ms == 500.0
@@ -51,7 +53,8 @@ def test_missing_config_raises_file_not_found(tmp_path: Path) -> None:
         ("protocol", "base_packet_hex", "ca 47 d5"),
         ("protocol", "steering_offset", 16),
         ("protocol", "checksum_input_offsets", [9, 20]),
-        ("steering", "min_byte", 130),
+        ("steering", "left_max_offset", 0),
+        ("steering", "right_max_offset", 130),
         ("steering", "step_percent", 0.0),
         ("throttle", "stop_byte", 256),
         ("throttle", "forward_min_offset", 20),

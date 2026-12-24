@@ -37,8 +37,8 @@ class ProtocolConfig:
 @dataclass(frozen=True)
 class SteeringConfig:
     center_byte: int
-    min_byte: int
-    max_byte: int
+    left_max_offset: int
+    right_max_offset: int
     step_percent: float
     invert: bool
 
@@ -219,12 +219,24 @@ def _parse_protocol(raw: dict[str, Any]) -> ProtocolConfig:
 def _parse_steering(raw: dict[str, Any]) -> SteeringConfig:
     sec = _require_section(raw, "steering")
     center_byte = _require_int(sec, "center_byte", "steering")
-    min_byte = _require_int(sec, "min_byte", "steering")
-    max_byte = _require_int(sec, "max_byte", "steering")
-    if not (0 <= min_byte < center_byte < max_byte <= 255):
-        raise ValueError(
-            "'steering' bytes must satisfy 0 <= min_byte < center_byte < max_byte <= 255"
-        )
+    if not (0 <= center_byte <= 255):
+        raise ValueError("'steering.center_byte' must be in range 0..255")
+
+    left_max_offset = _require_int(sec, "left_max_offset", "steering")
+    right_max_offset = _require_int(sec, "right_max_offset", "steering")
+    if not (1 <= left_max_offset <= 127):
+        raise ValueError("'steering.left_max_offset' must be in range 1..127")
+    if not (1 <= right_max_offset <= 127):
+        raise ValueError("'steering.right_max_offset' must be in range 1..127")
+
+    for label, candidate in (
+        ("center_byte - left_max_offset", center_byte - left_max_offset),
+        ("center_byte + left_max_offset", center_byte + left_max_offset),
+        ("center_byte - right_max_offset", center_byte - right_max_offset),
+        ("center_byte + right_max_offset", center_byte + right_max_offset),
+    ):
+        if not (0 <= candidate <= 255):
+            raise ValueError(f"'steering' {label} ({candidate}) must remain in range 0..255")
 
     step_percent = _require_float(sec, "step_percent", "steering")
     if not (0.0 < step_percent <= 50.0):
@@ -233,8 +245,8 @@ def _parse_steering(raw: dict[str, Any]) -> SteeringConfig:
     invert = _require_bool(sec, "invert", "steering")
     return SteeringConfig(
         center_byte=center_byte,
-        min_byte=min_byte,
-        max_byte=max_byte,
+        left_max_offset=left_max_offset,
+        right_max_offset=right_max_offset,
         step_percent=step_percent,
         invert=invert,
     )

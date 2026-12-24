@@ -22,8 +22,8 @@ protocol:
 
 steering:
   center_byte: 128
-  min_byte: 64
-  max_byte: 192
+  left_max_offset: 64   # Max left deflection from center_byte (128 - 64 = 64 when invert=false)
+  right_max_offset: 64  # Max right deflection from center_byte (128 + 64 = 192 when invert=false); reduce if right turns are sharper
   step_percent: 10.0
   invert: false
 
