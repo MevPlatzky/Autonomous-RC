@@ -1,4 +1,4 @@
-"""SimulatorBackend implementing CarBackend with ground-truth telemetry and scoring."""
+"""SimulatorBackend implementing CarBackend with strict blindfold and 60s competition metrics."""
 
 from __future__ import annotations
 
@@ -35,11 +35,13 @@ class FailureLocation:
 
 @dataclass(frozen=True)
 class EpisodeReport:
-    """JSON-serializable benchmark report for one simulated autonomous episode."""
+    """JSON-serializable benchmark report for one simulated autonomous run."""
 
     track: str
+    direction: str
     profile_name: str
     score: float
+    duration_s: float
     sim_time_s: float
     frames: int
     laps_completed: int
@@ -47,14 +49,20 @@ class EpisodeReport:
     first_lap_time_s: float | None
     passed_60s_target: bool
     progress_laps: float
+    distance_m: float
     mean_cte_m: float
     max_cte_m: float
+    off_track_count: int
+    off_track_seconds: float
     off_track_events: int
     off_track_frames: int
     steering_zigzag: float
     dropped_frames_simulated: int
     failure_reason: str | None
     failure_location: FailureLocation | None
+    tracking_pct: float | None = None
+    coasting_pct: float | None = None
+    lost_pct: float | None = None
     detection_rate_pct: float | None = None
     wall_time_s: float = 0.0
     wall_fps: float = 0.0
@@ -78,32 +86,42 @@ def compute_episode_score(
     """Compute a higher-is-better benchmark score rewarding fast, clean, smooth laps."""
     score = 100.0 * progress_laps
     if laps_completed >= 1 and first_lap_time_s is not None and first_lap_time_s < 60.0:
-        score += 50.0 + (60.0 - first_lap_time_s) * 1.5
+        score += 50.0 + (60.0 - first_lap_time_s) * 1.0
     cte_norm = mean_cte_m / max(lane_half_width_m, 1e-3)
     score -= 35.0 * cte_norm
-    score -= 40.0 * off_track_events
-    score -= 0.4 * off_track_frames
+    score -= 25.0 * off_track_events
+    score -= 0.25 * off_track_frames
     score -= 1.2 * steering_zigzag
     return float(score)
 
 
 class SimulatorBackend(CarBackend):
-    """Closed-loop 3D perspective FPV simulator conforming strictly to CarBackend."""
+    """Closed-loop 3D perspective FPV simulator conforming strictly to CarBackend.
+
+    Strict Blindfold contract: read_frame() returns ONLY a pure FramePacket(timestamp,
+    frame_idx, image). All track geometry, lap counting, CTE, off-track events, and minimap
+    state live exclusively inside SimulatorBackend and are never exposed to AutonomousPipeline.
+    """
 
     def __init__(
         self,
         config: AppConfig,
         *,
         track_name: str | None = None,
+        direction: str | None = None,
         sim_cfg: SimulationConfig | None = None,
         seed: int = 0,
         randomize: bool = False,
+        manifest_path: str | Path | None = None,
         track_image_path: str | Path | None = None,
+        save_previews: bool = False,
         track: TrackWorld | None = None,
     ) -> None:
         self._app_cfg = config
         self._sim = sim_cfg if sim_cfg is not None else config.simulation
         self._track_name = track_name or self._sim.default_track
+        self._direction = (direction or self._sim.default_direction).lower()
+        self._manifest_path = Path(manifest_path) if manifest_path is not None else Path(self._sim.tracks_manifest)
         self._seed = int(seed)
         self._randomize = bool(randomize)
         self._rng = np.random.default_rng(self._seed)
@@ -111,7 +129,14 @@ class SimulatorBackend(CarBackend):
         self._track = (
             track
             if track is not None
-            else build_track(self._track_name, seed=self._seed, track_image_path=track_image_path)
+            else build_track(
+                self._track_name,
+                direction=self._direction,
+                seed=self._seed,
+                manifest_path=self._manifest_path,
+                track_image_path=track_image_path,
+                save_previews=save_previews,
+            )
         )
         self._renderer = PerspectiveCameraRenderer(
             self._track,
@@ -129,6 +154,8 @@ class SimulatorBackend(CarBackend):
         self._frame_idx = 0
         self._sim_time_s = 0.0
         self._active_drive_s = 0.0
+        self._distance_m = 0.0
+        self._prev_xy: tuple[float, float] = (0.0, 0.0)
         self._last_command = ControlCommand.stop()
         self._prev_wheel: float | None = None
         self._wheel_deltas: list[float] = []
@@ -146,6 +173,7 @@ class SimulatorBackend(CarBackend):
         self._in_off_track = False
         self._off_track_events = 0
         self._off_track_frames = 0
+        self._off_track_seconds = 0.0
         self._failure_reason: str | None = None
         self._failure_location: FailureLocation | None = None
         self._trajectory: list[tuple[float, float]] = []
@@ -184,7 +212,6 @@ class SimulatorBackend(CarBackend):
                     self._rng.uniform(-self._sim.start_yaw_jitter_deg, self._sim.start_yaw_jitter_deg)
                 )
             )
-            # Offset along start left normal.
             nx, ny = float(self._track.left_normals_xy[0, 0]), float(self._track.left_normals_xy[0, 1])
             x0 += lat_off * nx
             y0 += lat_off * ny
@@ -203,6 +230,8 @@ class SimulatorBackend(CarBackend):
         proj = self._track.project_pose(x0, y0, yaw0)
         self._hint_idx = proj.nearest_idx
         self._prev_s_m = proj.s_m
+        self._prev_xy = (x0, y0)
+        self._distance_m = 0.0
         self._total_progress_m = 0.0
         self._laps_completed = 0
         self._lap_times_s = []
@@ -212,10 +241,11 @@ class SimulatorBackend(CarBackend):
         self._in_off_track = False
         self._off_track_events = 0
         self._off_track_frames = 0
+        self._off_track_seconds = 0.0
         self._failure_reason = None
         self._failure_location = None
         self._trajectory = [(x0, y0)]
-        self._last_proj_off_track = proj.abs_cte_m > self._track.lane_half_width_m
+        self._last_proj_off_track = self._track.is_off_track(x0, y0, proj)
 
         self._frame_idx = 0
         self._sim_time_s = 0.0
@@ -227,7 +257,7 @@ class SimulatorBackend(CarBackend):
         self._opened = True
 
     def get_metadata(self) -> VideoMetadata:
-        max_frames = int(round(self._sim.max_episode_time_s * self._sim.fps))
+        max_frames = int(round(self._sim.duration_s * self._sim.fps))
         return VideoMetadata(
             width=self._sim.width,
             height=self._sim.height,
@@ -256,12 +286,14 @@ class SimulatorBackend(CarBackend):
         return BatteryLevel.EMPTY
 
     def _record_metrics(self) -> bool:
-        """Update ground-truth track metrics. Return True if episode must terminate."""
+        """Update evaluation-only track metrics. Return True if run must terminate."""
         st = self._physics.state
+        self._distance_m += math.hypot(st.x_m - self._prev_xy[0], st.y_m - self._prev_xy[1])
+        self._prev_xy = (st.x_m, st.y_m)
+
         proj = self._track.project_pose(st.x_m, st.y_m, st.yaw_rad, hint_idx=self._hint_idx)
         self._hint_idx = proj.nearest_idx
 
-        # Unwrap arc-length delta around closed loop.
         ds = proj.s_m - self._prev_s_m
         half_len = 0.5 * self._track.length_m
         if ds < -half_len:
@@ -282,10 +314,11 @@ class SimulatorBackend(CarBackend):
             self._max_cte_m = proj.abs_cte_m
         self._trajectory.append((st.x_m, st.y_m))
 
-        off_track = proj.abs_cte_m > self._track.lane_half_width_m
+        off_track = self._track.is_off_track(st.x_m, st.y_m, proj)
         self._last_proj_off_track = off_track
         if off_track:
             self._off_track_frames += 1
+            self._off_track_seconds += self._dt
             if not self._in_off_track:
                 self._in_off_track = True
                 self._off_track_events += 1
@@ -301,37 +334,28 @@ class SimulatorBackend(CarBackend):
         else:
             self._in_off_track = False
 
-        if proj.abs_cte_m > self._track.lane_half_width_m * 3.0:
-            self._failure_reason = "out_of_bounds"
+        if self._sim.stop_on_offtrack and self._off_track_events > 0:
+            self._failure_reason = "off_track"
+            return True
+
+        # Only terminate early for extreme off-board drift (> 0.45 m past poster edge).
+        if self._track.board_edge_distance_m(st.x_m, st.y_m) > 0.45:
+            self._failure_reason = "left_world"
             if self._failure_location is None:
                 self._failure_location = FailureLocation(
-                    reason="out_of_bounds",
+                    reason="left_world",
                     time_s=self._sim_time_s,
                     s_m=proj.s_m,
                     x_m=st.x_m,
                     y_m=st.y_m,
                     cte_m=proj.signed_cte_m,
                 )
-            return True
-
-        if self._sim.terminate_on_off_track and self._off_track_events > 0:
-            self._failure_reason = "off_track"
             return True
 
         if self._sim.target_laps > 0 and self._laps_completed >= self._sim.target_laps:
             return True
 
-        if self._sim_time_s >= self._sim.max_episode_time_s:
-            self._failure_reason = "timeout"
-            if self._failure_location is None:
-                self._failure_location = FailureLocation(
-                    reason="timeout",
-                    time_s=self._sim_time_s,
-                    s_m=proj.s_m,
-                    x_m=st.x_m,
-                    y_m=st.y_m,
-                    cte_m=proj.signed_cte_m,
-                )
+        if self._sim_time_s >= self._sim.duration_s:
             return True
 
         return False
@@ -341,7 +365,6 @@ class SimulatorBackend(CarBackend):
             raise RuntimeError("SimulatorBackend must be opened before calling read_frame()")
 
         if self._frame_idx > 0:
-            # Advance one nominal step plus up to 3 simulated dropped frames (never returns None on drop).
             ticks = 1
             if self._sim.frame_drop_prob > 0.0:
                 while ticks < 4 and float(self._rng.random()) < self._sim.frame_drop_prob:
@@ -356,7 +379,6 @@ class SimulatorBackend(CarBackend):
                 if self._record_metrics():
                     return None
         else:
-            # Frame 0 baseline sample at t=0.0.
             st = self._physics.state
             proj = self._track.project_pose(st.x_m, st.y_m, st.yaw_rad, hint_idx=self._hint_idx)
             self._cte_samples.append(proj.abs_cte_m)
@@ -370,12 +392,13 @@ class SimulatorBackend(CarBackend):
             lighting=self._lighting,
             rng=self._rng,
         )
+        # Strict blindfold: emit ONLY pure FramePacket(timestamp, frame_idx, image).
         packet = FramePacket(timestamp=self._sim_time_s, frame_idx=self._frame_idx, image=image)
         self._frame_idx += 1
         return packet
 
-    def render_minimap(self, width: int = 300, height: int = 210) -> np.ndarray:
-        """Render top-down minimap with driven trajectory, car pose, and off-track marker."""
+    def render_minimap(self, width: int = 300, height: int = 280) -> np.ndarray:
+        """Render aspect-preserving top-down minimap with driven trail and car heading."""
         canvas = self._track.render_minimap_base(width=width, height=height)
         if len(self._trajectory) >= 2:
             pts = np.array(
@@ -396,7 +419,7 @@ class SimulatorBackend(CarBackend):
 
         cv2.putText(
             canvas,
-            f"Laps:{self._laps_completed}  Off:{self._off_track_events}  t:{self._sim_time_s:4.1f}s",
+            f"L:{self._laps_completed}  Off:{self._off_track_events}  t:{self._sim_time_s:4.1f}s",
             (6, 16),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.42,
@@ -435,11 +458,19 @@ class SimulatorBackend(CarBackend):
             else self._track.default_profile
         )
         det_pct = pipeline_summary.detection_rate_pct if pipeline_summary is not None else None
+        t_pct = c_pct = l_pct = None
+        if pipeline_summary is not None and pipeline_summary.total_frames > 0:
+            tot = float(pipeline_summary.total_frames)
+            t_pct = round(pipeline_summary.tracked_frames / tot * 100.0, 1)
+            c_pct = round(pipeline_summary.coasting_frames / tot * 100.0, 1)
+            l_pct = round(pipeline_summary.lost_frames / tot * 100.0, 1)
 
         return EpisodeReport(
             track=self._track.name,
+            direction=self._track.direction,
             profile_name=profile,
             score=round(score, 3),
+            duration_s=round(self._sim.duration_s, 3),
             sim_time_s=round(self._sim_time_s, 3),
             frames=self._frame_idx,
             laps_completed=self._laps_completed,
@@ -447,14 +478,20 @@ class SimulatorBackend(CarBackend):
             first_lap_time_s=round(first_lap, 3) if first_lap is not None else None,
             passed_60s_target=passed,
             progress_laps=round(progress_laps, 3),
+            distance_m=round(self._distance_m, 3),
             mean_cte_m=round(mean_cte, 4),
             max_cte_m=round(self._max_cte_m, 4),
+            off_track_count=self._off_track_events,
+            off_track_seconds=round(self._off_track_seconds, 2),
             off_track_events=self._off_track_events,
             off_track_frames=self._off_track_frames,
             steering_zigzag=round(zigzag, 3),
             dropped_frames_simulated=self._dropped_simulated,
             failure_reason=self._failure_reason,
             failure_location=self._failure_location,
+            tracking_pct=t_pct,
+            coasting_pct=c_pct,
+            lost_pct=l_pct,
             detection_rate_pct=round(det_pct, 2) if det_pct is not None else None,
             wall_time_s=round(wall_time_s, 3),
             wall_fps=round(wall_fps, 1),

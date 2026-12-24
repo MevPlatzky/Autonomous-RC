@@ -161,13 +161,15 @@ class RecorderConfig:
 
 @dataclass(frozen=True)
 class SimulationConfig:
-    default_track: str = "white_board"
+    default_track: str = "pink_70x100"
+    tracks_manifest: str = "sim_tracks.yaml"
+    default_direction: str = "ccw"
     width: int = 640
     height: int = 360
     fps: float = 25.3
-    max_episode_time_s: float = 60.0
-    target_laps: int = 1
-    terminate_on_off_track: bool = False
+    duration_s: float = 60.0
+    target_laps: int = 0
+    stop_on_offtrack: bool = False
     camera_height_m: float = 0.052
     camera_pitch_deg: float = 2.5
     camera_hfov_deg: float = 105.0
@@ -185,6 +187,14 @@ class SimulationConfig:
     noise_std: float = 4.0
     start_lateral_jitter_m: float = 0.015
     start_yaw_jitter_deg: float = 6.0
+
+    @property
+    def max_episode_time_s(self) -> float:
+        return self.duration_s
+
+    @property
+    def terminate_on_off_track(self) -> bool:
+        return self.stop_on_offtrack
 
 
 @dataclass(frozen=True)
@@ -777,7 +787,7 @@ def _parse_recorder(raw: dict[str, Any]) -> RecorderConfig:
     )
 
 
-VALID_SIMULATION_TRACKS = frozenset({"white_board", "pink_board", "dark_mat"})
+VALID_SIMULATION_DIRECTIONS = frozenset({"cw", "ccw"})
 
 
 def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
@@ -799,9 +809,10 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
         return _require_bool(sec, key, "simulation") if key in sec else default
 
     default_track = _str("default_track", defaults.default_track)
-    if default_track not in VALID_SIMULATION_TRACKS:
-        allowed = ", ".join(sorted(VALID_SIMULATION_TRACKS))
-        raise ValueError(f"'simulation.default_track' must be one of: {allowed}")
+    tracks_manifest = _str("tracks_manifest", defaults.tracks_manifest)
+    default_direction = _str("default_direction", defaults.default_direction).lower()
+    if default_direction not in VALID_SIMULATION_DIRECTIONS:
+        raise ValueError("'simulation.default_direction' must be 'cw' or 'ccw'")
 
     width = _int("width", defaults.width)
     height = _int("height", defaults.height)
@@ -814,15 +825,25 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
     if fps <= 0.0:
         raise ValueError("'simulation.fps' must be > 0")
 
-    max_episode_time_s = _float("max_episode_time_s", defaults.max_episode_time_s)
-    if max_episode_time_s <= 0.0:
-        raise ValueError("'simulation.max_episode_time_s' must be > 0")
+    if "duration_s" in sec:
+        duration_s = _require_float(sec, "duration_s", "simulation")
+    elif "max_episode_time_s" in sec:
+        duration_s = _require_float(sec, "max_episode_time_s", "simulation")
+    else:
+        duration_s = defaults.duration_s
+    if duration_s <= 0.0:
+        raise ValueError("'simulation.duration_s' must be > 0")
 
     target_laps = _int("target_laps", defaults.target_laps)
     if target_laps < 0:
         raise ValueError("'simulation.target_laps' must be >= 0")
 
-    terminate_on_off_track = _bool("terminate_on_off_track", defaults.terminate_on_off_track)
+    if "stop_on_offtrack" in sec:
+        stop_on_offtrack = _require_bool(sec, "stop_on_offtrack", "simulation")
+    elif "terminate_on_off_track" in sec:
+        stop_on_offtrack = _require_bool(sec, "terminate_on_off_track", "simulation")
+    else:
+        stop_on_offtrack = defaults.stop_on_offtrack
 
     camera_height_m = _float("camera_height_m", defaults.camera_height_m)
     if camera_height_m <= 0.0:
@@ -886,12 +907,14 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
 
     return SimulationConfig(
         default_track=default_track,
+        tracks_manifest=tracks_manifest,
+        default_direction=default_direction,
         width=width,
         height=height,
         fps=fps,
-        max_episode_time_s=max_episode_time_s,
+        duration_s=duration_s,
         target_laps=target_laps,
-        terminate_on_off_track=terminate_on_off_track,
+        stop_on_offtrack=stop_on_offtrack,
         camera_height_m=camera_height_m,
         camera_pitch_deg=camera_pitch_deg,
         camera_hfov_deg=camera_hfov_deg,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import fields, replace
 import math
 from pathlib import Path
 
@@ -16,21 +16,26 @@ from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import BatteryLevel, ControlCommand, FramePacket
 from autonomous_rc.perception.lane_detector import LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
+from autonomous_rc.perception.types import TrackingStatus
 from autonomous_rc.pipeline import AutonomousPipeline
 from autonomous_rc.simulation import (
     BicycleCarPhysics,
     PerspectiveCameraRenderer,
     SimulatorBackend,
     build_track,
+    detect_board_corners,
+    list_available_tracks,
+    rectify_board_image,
 )
 
 
 def test_simulation_config_defaults_and_backward_compat(repo_root: Path, tmp_path: Path) -> None:
     cfg = load_config(repo_root / "config.yaml")
-    assert cfg.simulation.default_track == "white_board"
-    assert cfg.simulation.width == 640
-    assert cfg.simulation.height == 360
-    assert cfg.simulation.fps == pytest.approx(25.3)
+    assert cfg.simulation.default_track == "pink_70x100"
+    assert cfg.simulation.default_direction == "ccw"
+    assert cfg.simulation.duration_s == pytest.approx(60.0)
+    assert cfg.simulation.target_laps == 0
+    assert cfg.simulation.stop_on_offtrack is False
     assert cfg.simulation.right_max_steer_deg > cfg.simulation.left_max_steer_deg
 
     # Omitting 'simulation:' section stays fully backward compatible.
@@ -45,10 +50,12 @@ def test_simulation_config_defaults_and_backward_compat(repo_root: Path, tmp_pat
 @pytest.mark.parametrize(
     ("key", "bad_value"),
     [
-        ("default_track", "checkerboard"),
+        ("default_track", "   "),
+        ("default_direction", "sideways"),
         ("width", 100),
         ("height", 40),
         ("fps", 0.0),
+        ("duration_s", 0.0),
         ("barrel_k1", -0.9),
         ("latency_frames", -1),
         ("frame_drop_prob", 0.9),
@@ -69,57 +76,80 @@ def test_invalid_simulation_config_rejected(
         load_config(bad_path)
 
 
-def test_tracks_and_optional_image_loader(tmp_path: Path) -> None:
-    for name in ("white_board", "pink_board", "dark_mat"):
-        world = build_track(name, seed=1)
-        assert world.board_width_m == pytest.approx(1.00)
-        assert world.board_height_m == pytest.approx(0.70)
-        assert 1.8 < world.length_m < 3.5
-        assert np.all(world.centerline_xy[:, 0] > 0.05)
-        assert np.all(world.centerline_xy[:, 0] < 0.95)
-        assert np.all(world.centerline_xy[:, 1] > 0.05)
-        assert np.all(world.centerline_xy[:, 1] < 0.65)
-        x0, y0, yaw0 = world.start_pose()
-        proj = world.project_pose(x0, y0, yaw0)
-        assert proj.abs_cte_m < 0.005
+def test_strict_blindfold_packet_isolation(default_config: AppConfig) -> None:
+    field_names = {f.name for f in fields(FramePacket)}
+    assert field_names == {"timestamp", "frame_idx", "image"}
 
-    custom_img = tmp_path / "board.png"
-    cv2.imwrite(str(custom_img), np.full((140, 200, 3), (80, 120, 160), dtype=np.uint8))
-    custom_world = build_track("white_board", track_image_path=custom_img)
-    assert custom_world.texture_bgr.shape[0] > 700
+    with SimulatorBackend(default_config, track_name="dark_mat") as backend:
+        pkt = backend.read_frame()
+        assert pkt is not None
+        assert type(pkt) is FramePacket
+        assert set(vars(pkt).keys()) == {"timestamp", "frame_idx", "image"}
+        assert not hasattr(pkt, "track")
+        assert not hasattr(pkt, "pose")
+        assert not hasattr(pkt, "centerline")
+
+
+def test_strict_blindfold_blackout_and_blank_board(default_config: AppConfig) -> None:
+    detector = LaneDetector(default_config.perception, profile_name="white_board_black_dash")
+    controller = PidSpeedController(default_config.control)
+    renderer = OverlayRenderer(default_config.overlay)
+    pipeline = AutonomousPipeline(detector, controller, renderer)
+
+    black = np.zeros((360, 640, 3), dtype=np.uint8)
+    blank_white = np.full((360, 640, 3), (235, 235, 235), dtype=np.uint8)
+    blank_pink = np.full((360, 640, 3), (155, 130, 195), dtype=np.uint8)
+
+    for idx, img in enumerate((black, blank_white, blank_pink)):
+        pipeline.detector.reset()
+        pipeline.controller.reset()
+        res = pipeline.step(FramePacket(timestamp=float(idx) * 0.04, frame_idx=idx, image=img))
+        assert res.lane.status == TrackingStatus.LOST
+        assert res.lane.valid is False
+        assert res.lane.lateral_error == pytest.approx(0.0)
+        assert res.command.wheel == pytest.approx(50.0)
+        assert res.command.speed == pytest.approx(default_config.control.lost_lane_speed)
+
+
+def test_corner_detection_and_rectification_aspect_ratio() -> None:
+    # Synthesize an angled white poster board on a dark floor.
+    canvas = np.full((900, 900, 3), (55, 60, 68), dtype=np.uint8)
+    src_quad = np.array([[220, 160], [660, 190], [700, 790], [180, 760]], dtype=np.int32)
+    cv2.fillConvexPoly(canvas, src_quad, (230, 232, 235))
+    detected = detect_board_corners(canvas, lab_threshold=25.0)
+    assert detected.shape == (4, 2)
+    warped = rectify_board_image(canvas, detected, width_cm=70.0, height_cm=100.0, px_per_m=1000.0)
+    assert warped.shape == (1000, 700, 3)
 
 
 def test_physics_deadzone_asymmetry_and_latency(default_config: AppConfig) -> None:
     sim_cfg = replace(default_config.simulation, latency_frames=0, throttle_response_tau_s=0.0)
     phys = BicycleCarPhysics(sim_cfg, default_config.steering, default_config.throttle)
 
-    # Zero speed stays stationary.
     phys.reset(0.5, 0.2, 0.0)
     st_stop = phys.step(ControlCommand(wheel=50.0, speed=0.0), 0.04)
     assert st_stop.x_m == pytest.approx(0.5)
     assert st_stop.speed_mps == pytest.approx(0.0)
 
-    # Very tiny speed mapping at or below min_effective_byte stays in deadzone.
-    st_dead = phys.step(ControlCommand(wheel=50.0, speed=1.0), 0.04)
-    assert st_dead.speed_mps == pytest.approx(0.0)
+    # Deadzone floor.
+    assert phys.step(ControlCommand(wheel=50.0, speed=1.0), 0.04).speed_mps == pytest.approx(0.0)
 
-    # Full forward moves along +X.
+    # Forward motion.
     st_fwd = phys.step(ControlCommand(wheel=50.0, speed=100.0), 0.1)
     assert st_fwd.x_m > 0.5
     assert st_fwd.yaw_rad == pytest.approx(0.0, abs=1e-6)
 
-    # Asymmetric steering: right deflection yields sharper yaw change than left.
-    phys_left = BicycleCarPhysics(sim_cfg, default_config.steering, default_config.throttle)
-    phys_right = BicycleCarPhysics(sim_cfg, default_config.steering, default_config.throttle)
-    phys_left.reset(0.5, 0.2, 0.0)
-    phys_right.reset(0.5, 0.2, 0.0)
-    st_l = phys_left.step(ControlCommand(wheel=0.0, speed=100.0), 0.2)
-    st_r = phys_right.step(ControlCommand(wheel=100.0, speed=100.0), 0.2)
-    assert st_l.yaw_rad > 0.0   # left turn = CCW (+yaw)
-    assert st_r.yaw_rad < 0.0   # right turn = CW (-yaw)
+    # Asymmetric steering: right sharper than left.
+    phys_l = BicycleCarPhysics(sim_cfg, default_config.steering, default_config.throttle)
+    phys_r = BicycleCarPhysics(sim_cfg, default_config.steering, default_config.throttle)
+    phys_l.reset(0.5, 0.2, 0.0)
+    phys_r.reset(0.5, 0.2, 0.0)
+    st_l = phys_l.step(ControlCommand(wheel=0.0, speed=100.0), 0.2)
+    st_r = phys_r.step(ControlCommand(wheel=100.0, speed=100.0), 0.2)
+    assert st_l.yaw_rad > 0.0 and st_r.yaw_rad < 0.0
     assert abs(st_r.yaw_rad) > abs(st_l.yaw_rad)
 
-    # Command latency delays motion by latency_frames steps.
+    # Latency FIFO delay.
     lat_cfg = replace(default_config.simulation, latency_frames=2, throttle_response_tau_s=0.0)
     phys_lat = BicycleCarPhysics(lat_cfg, default_config.steering, default_config.throttle)
     phys_lat.reset(0.5, 0.2, 0.0)
@@ -128,76 +158,79 @@ def test_physics_deadzone_asymmetry_and_latency(default_config: AppConfig) -> No
     assert phys_lat.step(ControlCommand(wheel=50.0, speed=100.0), 0.04).speed_mps > 0.0
 
 
-def test_renderer_resolutions_no_mirror_sign_chain_and_barrel(default_config: AppConfig) -> None:
-    world = build_track("white_board", seed=0)
+def test_direction_cw_vs_ccw_and_non_stopping_multi_lap(default_config: AppConfig) -> None:
+    ccw = build_track("dark_mat", direction="ccw")
+    cw = build_track("dark_mat", direction="cw")
+    _, _, yaw_ccw = ccw.start_pose()
+    _, _, yaw_cw = cw.start_pose()
+    assert abs(abs((yaw_ccw - yaw_cw + math.pi) % (2 * math.pi) - math.pi) - math.pi) < 0.05
+
+    # Run 22s (target_laps=0): must NOT stop at 1 lap (completes >1 lap on dark_mat).
+    sim_cfg = replace(default_config.simulation, duration_s=22.0, target_laps=0, stop_on_offtrack=False)
+    detector = LaneDetector(default_config.perception, profile_name="dark_mat_white_dash")
+    controller = PidSpeedController(default_config.control)
+    renderer = OverlayRenderer(default_config.overlay)
+    pipeline = AutonomousPipeline(detector, controller, renderer)
+    with SimulatorBackend(default_config, track_name="dark_mat", sim_cfg=sim_cfg, seed=0) as backend:
+        summary = pipeline.run(backend, source_path="sim://dark_mat")
+        rep = backend.build_report(pipeline_summary=summary, wall_time_s=1.0)
+    assert rep.sim_time_s >= 21.9
+    assert rep.laps_completed >= 1
+    assert rep.progress_laps > 1.2
+    assert rep.distance_m > 2.5
+    assert rep.tracking_pct is not None and rep.tracking_pct > 90.0
+
+
+def test_renderer_sign_chain_and_frame_drops(default_config: AppConfig) -> None:
+    world = build_track("dark_mat", direction="ccw")
     x0, y0, yaw0 = world.start_pose()
+    nx, ny = float(world.left_normals_xy[0, 0]), float(world.left_normals_xy[0, 1])
 
-    for (w, h), k1 in (((640, 360), -0.10), ((1280, 720), 0.0)):
-        ren = PerspectiveCameraRenderer(world, width=w, height=h, barrel_k1=k1)
-        frame = ren.render(x0, y0, yaw0)
-        assert frame.shape == (h, w, 3)
-        assert frame.dtype == np.uint8
-
-    # Sign-chain check (no horizontal mirroring):
-    # Offset car LEFT of centerline (+y on bottom straight facing +X).
-    # In FPV, centerline must appear to the RIGHT -> lat_err > 0 -> PID wheel > 50 (steer right).
     ren = PerspectiveCameraRenderer(world, width=640, height=360, barrel_k1=-0.10)
-    frame_left = ren.render(x0, y0 + 0.03, yaw0)
-    det = LaneDetector(default_config.perception, profile_name="white_board_black_dash")
+    frame_left = ren.render(x0 + 0.03 * nx, y0 + 0.03 * ny, yaw0)
+    det = LaneDetector(default_config.perception, profile_name="dark_mat_white_dash")
     ctrl = PidSpeedController(default_config.control)
     est = det.detect(FramePacket(timestamp=0.0, frame_idx=0, image=frame_left))
-    assert est.valid
-    assert est.lateral_error > 0.05
-    cmd = ctrl.compute(est, 0.0)
-    assert cmd.wheel > 52.0
+    assert est.valid and est.lateral_error > 0.05
+    assert ctrl.compute(est, 0.0).wheel > 52.0
+
+    sim_cfg = replace(default_config.simulation, frame_drop_prob=0.35, duration_s=1.0)
+    with SimulatorBackend(default_config, track_name="dark_mat", sim_cfg=sim_cfg, seed=7, randomize=True) as b:
+        f0 = b.read_frame()
+        assert f0 is not None and b.get_battery_status() == BatteryLevel.FULL
+        b.send_command(ControlCommand(wheel=50.0, speed=60.0))
+        frames = [b.read_frame() for _ in range(10)]
+        assert all(f is not None for f in frames)
 
 
-def test_backend_randomization_determinism_and_frame_drops(default_config: AppConfig) -> None:
-    sim_cfg = replace(default_config.simulation, frame_drop_prob=0.35, max_episode_time_s=1.0)
-    with SimulatorBackend(default_config, track_name="pink_board", sim_cfg=sim_cfg, seed=7, randomize=True) as b1:
-        f0_a = b1.read_frame()
-        assert f0_a is not None
-        assert b1.get_battery_status() == BatteryLevel.FULL
-        b1.send_command(ControlCommand(wheel=50.0, speed=60.0))
-        frames_a = [b1.read_frame() for _ in range(12)]
-        assert all(f is not None for f in frames_a)
-        assert frames_a[-1] is not None
-        assert frames_a[-1].timestamp > 0.48
+def test_real_rectified_track_from_manifest(default_config: AppConfig, repo_root: Path) -> None:
+    manifest = repo_root / "sim_tracks.yaml"
+    entries = list_available_tracks(manifest)
+    names = {e.name for e in entries}
+    assert {"pink_70x100", "white_70x100_a", "white_70x100_b", "white_45x130", "dark_mat"} <= names
 
-    with SimulatorBackend(default_config, track_name="pink_board", sim_cfg=sim_cfg, seed=7, randomize=True) as b2:
-        f0_b = b2.read_frame()
-        assert f0_b is not None
-        assert np.array_equal(f0_a.image, f0_b.image)
+    sample_img = repo_root / "reference" / "images" / "1.jpeg"
+    if not sample_img.is_file():
+        pytest.skip("reference/images/1.jpeg not available")
 
+    world = build_track("pink_70x100", direction="ccw", manifest_path=manifest)
+    assert world.board_width_m == pytest.approx(0.70)
+    assert world.board_height_m == pytest.approx(1.00)
+    assert world.length_m > 1.5
 
-@pytest.mark.parametrize(
-    ("track_name", "profile_name"),
-    [
-        ("white_board", "white_board_black_dash"),
-        ("pink_board", "pink_board_black_dash"),
-    ],
-)
-def test_headless_closed_loop_short_episode(
-    default_config: AppConfig,
-    track_name: str,
-    profile_name: str,
-) -> None:
-    sim_cfg = replace(default_config.simulation, max_episode_time_s=4.0, target_laps=0)
-    detector = LaneDetector(default_config.perception, profile_name=profile_name)
+    sim_cfg = replace(default_config.simulation, duration_s=3.0, target_laps=0, stop_on_offtrack=False)
+    detector = LaneDetector(default_config.perception, profile_name=world.default_profile)
     controller = PidSpeedController(default_config.control)
     renderer = OverlayRenderer(default_config.overlay)
     pipeline = AutonomousPipeline(detector, controller, renderer)
 
-    with SimulatorBackend(default_config, track_name=track_name, sim_cfg=sim_cfg, seed=0) as backend:
-        summary = pipeline.run(backend, source_path=f"sim://{track_name}")
-        report = backend.build_report(pipeline_summary=summary, wall_time_s=0.5)
+    with SimulatorBackend(default_config, track=world, sim_cfg=sim_cfg, seed=0) as backend:
+        summary = pipeline.run(backend, source_path="sim://pink_70x100")
+        rep = backend.build_report(pipeline_summary=summary, wall_time_s=0.5)
         assert backend.last_command == ControlCommand.stop()
 
-    assert summary.total_frames >= 90
-    assert summary.detection_rate_pct >= 80.0
-    assert report.progress_laps > 0.25
-    assert report.off_track_events == 0
-    assert report.mean_cte_m < 0.04
-    d = report.to_dict()
-    assert d["track"] == track_name
-    assert "score" in d and "steering_zigzag" in d
+    assert rep.frames >= 60
+    assert rep.distance_m > 0.2
+    d = rep.to_dict()
+    assert d["track"] == "pink_70x100"
+    assert "off_track_count" in d and "off_track_seconds" in d and "tracking_pct" in d

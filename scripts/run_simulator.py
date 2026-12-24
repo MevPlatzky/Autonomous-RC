@@ -1,4 +1,4 @@
-"""Closed-loop FPV simulator runner & headless benchmark using Phase 2 AutonomousPipeline."""
+"""Closed-loop FPV simulator runner & 60s headless benchmark over real rectified tracks."""
 
 from __future__ import annotations
 
@@ -26,9 +26,12 @@ from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.pipeline import AutonomousPipeline, StepResult
 from autonomous_rc.recording.race_recorder import RaceRecorder
 from autonomous_rc.simulation import (
-    TRACK_DEFAULT_PROFILES,
     EpisodeReport,
     SimulatorBackend,
+    build_track,
+    list_available_tracks,
+    load_track_manifest,
+    resolve_track_name,
 )
 
 
@@ -37,10 +40,21 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run AutonomousPipeline on the closed-loop 3D perspective FPV simulator."
     )
     parser.add_argument(
+        "--list-tracks",
+        action="store_true",
+        help="List all real & fallback tracks from sim_tracks.yaml, save previews, and exit.",
+    )
+    parser.add_argument(
         "--track",
-        choices=("white_board", "pink_board", "dark_mat", "all"),
-        default="white_board",
-        help="Track to run ('all' runs primary white_board and pink_board).",
+        type=str,
+        default=None,
+        help="Track name from sim_tracks.yaml, alias (white_board/pink_board), dark_mat, or 'all'.",
+    )
+    parser.add_argument(
+        "--direction",
+        choices=("ccw", "cw"),
+        default=None,
+        help="Travel direction along the loop (default from config.yaml: ccw).",
     )
     parser.add_argument(
         "--profile",
@@ -49,16 +63,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Override perception profile name (defaults to track's matching profile).",
     )
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Path to config.yaml.")
+    parser.add_argument("--manifest", type=Path, default=None, help="Override sim_tracks.yaml path.")
     parser.add_argument("--width", type=int, default=None, help="Override frame width.")
     parser.add_argument("--height", type=int, default=None, help="Override frame height.")
     parser.add_argument("--hd", action="store_true", help="Render at native 1280x720 resolution.")
-    parser.add_argument("--laps", type=int, default=None, help="Override target_laps (0 = run until max-time).")
-    parser.add_argument("--max-time", type=float, default=None, help="Override max_episode_time_s.")
+    parser.add_argument("--duration", type=float, default=None, help="Run duration in seconds (default: 60.0).")
+    parser.add_argument("--max-time", type=float, default=None, help="Alias for --duration.")
+    parser.add_argument("--laps", type=int, default=None, help="Optional target_laps stop (0 = full duration).")
+    parser.add_argument(
+        "--stop-on-offtrack",
+        action="store_true",
+        help="Terminate immediately on first off-track exit (default: run full duration).",
+    )
     parser.add_argument("--seed", type=int, default=0, help="Deterministic RNG seed.")
     parser.add_argument("--randomize", action="store_true", help="Enable light domain randomization.")
     parser.add_argument("--latency-frames", type=int, default=None, help="Override command latency_frames.")
     parser.add_argument("--frame-drop-prob", type=float, default=None, help="Override frame_drop_prob.")
-    parser.add_argument("--track-image", type=Path, default=None, help="Optional top-down board image path.")
+    parser.add_argument("--track-image", type=Path, default=None, help="Optional custom board image path.")
+    parser.add_argument("--no-previews", action="store_true", help="Skip saving runs/sim_tracks previews.")
     parser.add_argument("--show", action="store_true", help="Show FPV overlay + live top-down minimap.")
     parser.add_argument("--realtime", action="store_true", help="Pace --show display to simulator FPS.")
     parser.add_argument("--record", action="store_true", help="Save original.mp4, overlay.mp4, telemetry.csv.")
@@ -73,7 +95,7 @@ def _compose_visual_frame(overlay: np.ndarray, minimap: np.ndarray) -> np.ndarra
     mm_h, mm_w = minimap.shape[:2]
     panel_w = max(240, min(360, int(round(ov_w * 0.42))))
     scale = panel_w / max(mm_w, 1)
-    scaled_h = min(ov_h, int(round(mm_h * scale)))
+    scaled_h = min(ov_h - 32, int(round(mm_h * scale)))
     mm_resized = cv2.resize(minimap, (panel_w, scaled_h), interpolation=cv2.INTER_AREA)
 
     canvas = np.full((ov_h, ov_w + panel_w, 3), 26, dtype=np.uint8)
@@ -93,33 +115,98 @@ def _compose_visual_frame(overlay: np.ndarray, minimap: np.ndarray) -> np.ndarra
     return canvas
 
 
+def _print_comparison_table(reports: list[EpisodeReport]) -> None:
+    print(
+        "\nTrack            | Dir | Time  | Laps/Prog | Dist(m) | OffCnt/s   | T/C/L %         | Zigzag | Score   | End"
+    )
+    print(
+        "-----------------+-----+-------+-----------+---------+------------+-----------------+--------+---------+----------"
+    )
+    for r in reports:
+        tcl = (
+            f"{r.tracking_pct:4.1f}/{r.coasting_pct:4.1f}/{r.lost_pct:4.1f}"
+            if r.tracking_pct is not None and r.coasting_pct is not None and r.lost_pct is not None
+            else "n/a"
+        )
+        end = r.failure_reason or "completed"
+        print(
+            f"{r.track:16s} | {r.direction:3s} | {r.sim_time_s:5.1f} | "
+            f"{r.laps_completed} ({r.progress_laps:4.2f})  | {r.distance_m:7.2f} | "
+            f"{r.off_track_count:3d}/{r.off_track_seconds:5.2f}s | {tcl:15s} | "
+            f"{r.steering_zigzag:6.2f} | {r.score:7.2f} | {end}"
+        )
+
+
+def _handle_list_tracks(manifest_path: Path, direction: str, *, save_previews: bool) -> int:
+    entries = list_available_tracks(manifest_path)
+    _, aliases = load_track_manifest(manifest_path)
+    if not entries:
+        print(f"No tracks found in {manifest_path}", file=sys.stderr)
+        return 1
+
+    print(f"Tracks in {manifest_path} (previews -> runs/sim_tracks/):")
+    print("Name             | Size(cm)  | Profile                | Source                    | Primary")
+    print("-----------------+-----------+------------------------+---------------------------+--------")
+    for e in entries:
+        src = e.image_path if e.image_path else "(synthetic fallback)"
+        if save_previews and not e.synthetic and e.image_path and Path(e.image_path).is_file():
+            build_track(
+                e.name,
+                direction=direction,
+                manifest_path=manifest_path,
+                save_previews=True,
+            )
+        print(
+            f"{e.name:16s} | {e.width_cm:4.0f}x{e.height_cm:<4.0f} | {e.profile:22s} | "
+            f"{src:25s} | {'yes' if e.primary else 'backup'}"
+        )
+    if aliases:
+        alias_str = ", ".join(f"{k}->{v}" for k, v in sorted(aliases.items()))
+        print(f"Aliases: {alias_str}")
+    return 0
+
+
 def run_episode(
     cfg: AppConfig,
     track_name: str,
     *,
+    direction: str,
     profile_name: str | None = None,
+    manifest_path: Path | None = None,
     seed: int = 0,
     randomize: bool = False,
     track_image_path: Path | None = None,
+    save_previews: bool = False,
     show: bool = False,
     realtime: bool = False,
     record: bool = False,
 ) -> EpisodeReport:
     """Execute one closed-loop episode using the unmodified Phase 2 AutonomousPipeline."""
-    resolved_profile = profile_name or TRACK_DEFAULT_PROFILES[track_name]
+    mpath = manifest_path or Path(cfg.simulation.tracks_manifest)
+    resolved_name = resolve_track_name(track_name, mpath) if track_image_path is None else track_name
+    world = build_track(
+        resolved_name,
+        direction=direction,
+        seed=seed,
+        manifest_path=mpath,
+        track_image_path=track_image_path,
+        save_previews=save_previews,
+    )
+    resolved_profile = profile_name or world.default_profile
     detector = LaneDetector(cfg.perception, profile_name=resolved_profile)
     controller = PidSpeedController(cfg.control)
     renderer = OverlayRenderer(cfg.overlay)
     pipeline = AutonomousPipeline(detector, controller, renderer)
 
-    sim_cfg = cfg.simulation
     with SimulatorBackend(
         cfg,
-        track_name=track_name,
-        sim_cfg=sim_cfg,
+        track_name=world.name,
+        direction=direction,
+        sim_cfg=cfg.simulation,
         seed=seed,
         randomize=randomize,
-        track_image_path=track_image_path,
+        manifest_path=mpath,
+        track=world,
     ) as backend:
         meta = backend.get_metadata()
         recorder = (
@@ -128,7 +215,7 @@ def run_episode(
                 width=meta.width,
                 height=meta.height,
                 fps=meta.fps,
-                run_name=f"sim_{track_name}",
+                run_name=f"sim_{world.name}_{direction}",
             )
             if record
             else None
@@ -136,13 +223,13 @@ def run_episode(
 
         on_step = None
         if show:
-            win_name = f"FPV Simulator - {track_name}"
+            win_name = f"FPV Simulator - {world.name} ({direction.upper()})"
             frame_budget_s = 1.0 / max(meta.fps, 1.0)
             last_show_t = time.perf_counter()
 
             def _preview(_packet: FramePacket, result: StepResult) -> bool:
                 nonlocal last_show_t
-                minimap = backend.render_minimap(width=300, height=210)
+                minimap = backend.render_minimap(width=300, height=280)
                 view = _compose_visual_frame(result.overlay_image, minimap)
                 cv2.imshow(win_name, view)
                 wait_ms = 1
@@ -158,11 +245,12 @@ def run_episode(
 
         t0 = time.perf_counter()
         try:
+            # Strict blindfold: AutonomousPipeline receives only FramePacket(timestamp, frame_idx, image).
             summary = pipeline.run(
                 backend,
                 recorder=recorder,
                 on_step=on_step,
-                source_path=f"sim://{track_name}",
+                source_path=f"sim://{world.name}",
             )
         finally:
             if show:
@@ -178,16 +266,23 @@ def run_episode(
 
 def _apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
     sim = cfg.simulation
+    if args.manifest is not None:
+        sim = replace(sim, tracks_manifest=str(args.manifest))
+    if args.direction is not None:
+        sim = replace(sim, default_direction=args.direction)
     if args.hd:
         sim = replace(sim, width=1280, height=720)
     if args.width is not None:
         sim = replace(sim, width=args.width)
     if args.height is not None:
         sim = replace(sim, height=args.height)
+    dur = args.duration if args.duration is not None else args.max_time
+    if dur is not None:
+        sim = replace(sim, duration_s=dur)
     if args.laps is not None:
         sim = replace(sim, target_laps=args.laps)
-    if args.max_time is not None:
-        sim = replace(sim, max_episode_time_s=args.max_time)
+    if args.stop_on_offtrack:
+        sim = replace(sim, stop_on_offtrack=True)
     if args.latency_frames is not None:
         sim = replace(sim, latency_frames=args.latency_frames)
     if args.frame_drop_prob is not None:
@@ -209,21 +304,41 @@ def main(argv: list[str] | None = None) -> int:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
-    tracks = ["white_board", "pink_board"] if args.track == "all" else [args.track]
+    mpath = Path(cfg.simulation.tracks_manifest)
+    direction = cfg.simulation.default_direction
+
+    if args.list_tracks:
+        return _handle_list_tracks(mpath, direction, save_previews=not args.no_previews)
+
+    track_arg = args.track or cfg.simulation.default_track
+    if track_arg == "all":
+        entries = list_available_tracks(mpath)
+        tracks = [e.name for e in entries if e.primary and not e.synthetic]
+        if not tracks:
+            print(f"ERROR: No primary real tracks found in {mpath}", file=sys.stderr)
+            return 1
+    else:
+        tracks = [track_arg]
+
     reports: list[EpisodeReport] = []
     for trk in tracks:
         report = run_episode(
             cfg,
             trk,
+            direction=direction,
             profile_name=args.profile,
+            manifest_path=mpath,
             seed=args.seed,
             randomize=args.randomize,
             track_image_path=args.track_image,
+            save_previews=not args.no_previews and args.track_image is None,
             show=args.show,
             realtime=args.realtime,
             record=args.record,
         )
         reports.append(report)
+
+    _print_comparison_table(reports)
 
     payload: dict[str, object] = (
         {"reports": [r.to_dict() for r in reports]}
@@ -231,7 +346,7 @@ def main(argv: list[str] | None = None) -> int:
         else reports[0].to_dict()
     )
     text = json.dumps(payload, indent=2)
-    print(text)
+    print("\n" + text)
     if args.json_out is not None:
         args.json_out.parent.mkdir(parents=True, exist_ok=True)
         args.json_out.write_text(text + "\n", encoding="utf-8")

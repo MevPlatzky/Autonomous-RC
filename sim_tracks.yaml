@@ -1,0 +1,64 @@
+# Real rectified poster-board track manifest for the Phase 3 FPV simulator.
+# Edit 'corners' ([TL, TR, BR, BL] in source image pixels) or 'start_pose'
+# ({x_m, y_m, yaw_deg} in board meters: origin bottom-left, +X right, +Y up) if needed.
+# Binary images stay under reference/images/ and cached previews under runs/sim_tracks/ (gitignored).
+
+aliases:
+  white_board: "white_70x100_a"
+  pink_board: "pink_70x100"
+
+tracks:
+  pink_70x100:
+    image_path: "reference/images/1.jpeg"
+    width_cm: 70.0
+    height_cm: 100.0
+    profile: "pink_board_black_dash"
+    lab_threshold: 25.0
+    corners: [[245, 350], [833, 293], [833, 1264], [162, 1212]]
+    start_pose: null
+    primary: true
+    synthetic: false
+
+  white_70x100_a:
+    image_path: "reference/images/2.jpeg"
+    width_cm: 70.0
+    height_cm: 100.0
+    profile: "white_board_black_dash"
+    lab_threshold: 25.0
+    corners: [[156, 324], [909, 429], [868, 1315], [140, 1342]]
+    start_pose: null
+    primary: true
+    synthetic: false
+
+  white_70x100_b:
+    image_path: "reference/images/7.jpeg"
+    width_cm: 70.0
+    height_cm: 100.0
+    profile: "white_board_black_dash"
+    lab_threshold: 30.0
+    corners: [[335, 84], [959, 213], [1079, 1149], [338, 1188]]
+    start_pose: null
+    primary: true
+    synthetic: false
+
+  white_45x130:
+    image_path: "reference/images/8.jpeg"
+    width_cm: 45.0
+    height_cm: 130.0
+    profile: "white_board_black_dash"
+    lab_threshold: 25.0
+    corners: [[486, 185], [1054, 175], [1106, 1800], [471, 1803]]
+    start_pose: null
+    primary: true
+    synthetic: false
+
+  dark_mat:
+    image_path: null
+    width_cm: 100.0
+    height_cm: 70.0
+    profile: "dark_mat_white_dash"
+    lab_threshold: 25.0
+    corners: null
+    start_pose: null
+    primary: false
+    synthetic: true

@@ -192,13 +192,15 @@ recorder:
   mode: "offline_lossless"   # "offline_lossless" | "live_drop_oldest"
 
 simulation:
-  default_track: "white_board"   # "white_board" | "pink_board" | "dark_mat"
+  default_track: "pink_70x100"
+  tracks_manifest: "sim_tracks.yaml"
+  default_direction: "ccw"       # "ccw" | "cw"
   width: 640
   height: 360
   fps: 25.3
-  max_episode_time_s: 60.0
-  target_laps: 1
-  terminate_on_off_track: false
+  duration_s: 60.0
+  target_laps: 0                 # 0 = run full duration_s (competition mode)
+  stop_on_offtrack: false
   camera_height_m: 0.052
   camera_pitch_deg: 2.5
   camera_hfov_deg: 105.0
