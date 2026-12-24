@@ -139,9 +139,10 @@ def test_physics_deadzone_asymmetry_and_latency(default_config: AppConfig) -> No
     assert st_fwd.x_m > 0.5
     assert st_fwd.yaw_rad == pytest.approx(0.0, abs=1e-6)
 
-    # Asymmetric steering: right sharper than left.
-    phys_l = BicycleCarPhysics(sim_cfg, default_config.steering, default_config.throttle)
-    phys_r = BicycleCarPhysics(sim_cfg, default_config.steering, default_config.throttle)
+    # Asymmetric steering: right sharper than left (decoupled from live config.yaml offsets).
+    sym_steer = replace(default_config.steering, left_max_offset=64, right_max_offset=64)
+    phys_l = BicycleCarPhysics(sim_cfg, sym_steer, default_config.throttle)
+    phys_r = BicycleCarPhysics(sim_cfg, sym_steer, default_config.throttle)
     phys_l.reset(0.5, 0.2, 0.0)
     phys_r.reset(0.5, 0.2, 0.0)
     st_l = phys_l.step(ControlCommand(wheel=0.0, speed=100.0), 0.2)

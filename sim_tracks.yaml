@@ -36,7 +36,7 @@ tracks:
     height_cm: 100.0
     profile: "white_board_black_dash"
     lab_threshold: 30.0
-    corners: [[335, 84], [959, 213], [1079, 1149], [338, 1188]]
+    corners: [[324, 242], [958, 212], [1081, 1147], [339, 1189]]
     start_pose: null
     primary: true
     synthetic: false

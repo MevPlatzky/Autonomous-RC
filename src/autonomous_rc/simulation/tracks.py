@@ -109,7 +109,8 @@ def detect_board_corners(image_bgr: np.ndarray, lab_threshold: float = 25.0) -> 
 
     lab = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2LAB).astype(np.float32)
     ref_lab = cv2.cvtColor(np.uint8([[board_bgr]]), cv2.COLOR_BGR2LAB)[0, 0].astype(np.float32)
-    dist = np.linalg.norm(lab - ref_lab, axis=2)
+    diff = lab - ref_lab
+    dist = np.sqrt(diff[:, :, 0] ** 2 + 2.0 * (diff[:, :, 1] ** 2 + diff[:, :, 2] ** 2))
 
     mask = (dist < float(lab_threshold)).astype(np.uint8) * 255
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_RECT, (55, 55)))
@@ -239,6 +240,7 @@ def _extract_real_track_eval_geometry(
 
     num_l, labels, stats, cents = cv2.connectedComponentsWithStats(dark, connectivity=8)
     border_mask = np.zeros_like(dark)
+    rim_margin_px = 36.0
     dash_pts: list[tuple[float, float]] = []
     for lbl in range(1, num_l):
         area = int(stats[lbl, cv2.CC_STAT_AREA])
@@ -247,17 +249,29 @@ def _extract_real_track_eval_geometry(
         cx, cy = float(cents[lbl][0]), float(cents[lbl][1])
         if area > 1200 or max(bw, bh) > min(dst_h, dst_w) * 0.30:
             border_mask[labels == lbl] = 255
-        elif 40 <= area <= 1500 and max(bw, bh) < 95 and 20 < cx < dst_w - 20 and 20 < cy < dst_h - 20:
+        elif (
+            40 <= area <= 750
+            and max(bw, bh) < 95
+            and rim_margin_px < cx < dst_w - rim_margin_px
+            and rim_margin_px < cy < dst_h - rim_margin_px
+        ):
             dash_pts.append((cx, cy))
 
     dist_b = cv2.distanceTransform((border_mask == 0).astype(np.uint8) * 255, cv2.DIST_L2, 5)
-    good = [
-        (cx, cy)
+    raw_cands = [
+        (cx, cy, float(dist_b[int(round(cy)), int(round(cx))]))
         for cx, cy in dash_pts
         if float(dist_b[int(round(cy)), int(round(cx))]) >= 22.0
     ]
+    if len(raw_cands) < 10:
+        raise ValueError(f"Too few dashed centerline anchors extracted ({len(raw_cands)})")
+
+    med_db = float(np.median([d for _, _, d in raw_cands]))
+    db_min = max(22.0, 0.55 * med_db)
+    db_max = 1.55 * med_db
+    good = [(cx, cy) for cx, cy, db in raw_cands if db_min <= db <= db_max]
     if len(good) < 10:
-        raise ValueError(f"Too few dashed centerline anchors extracted ({len(good)})")
+        good = [(cx, cy) for cx, cy, _ in raw_cands]
 
     n = len(good)
     adj: list[list[tuple[float, int]]] = [[] for _ in range(n)]
@@ -311,8 +325,8 @@ def _extract_real_track_eval_geometry(
                     dy = good[v_idx][1] - good[cur][1]
                     length = max(math.hypot(dx, dy), 1e-6)
                     cos_a = (dx * prev_dir[0] + dy * prev_dir[1]) / length
-                    if cos_a < -0.35:
-                        return d_val * 4.0
+                    if cos_a < -0.15:
+                        return d_val * 6.0
                     return d_val * (1.5 - 0.5 * cos_a)
 
                 nxt = min(cands, key=_edge_score)[1]
@@ -336,6 +350,30 @@ def _extract_real_track_eval_geometry(
 
     if best_tour is None or len(best_tour) < 10:
         raise ValueError("Failed to extract closed dash centerline loop from rectified board")
+
+    # Prune isolated single-node spikes/detours (>75 deg kink) whose shortcut stays off borders.
+    tour_pts = [tuple(p) for p in best_tour]
+    changed = True
+    while changed and len(tour_pts) > 12:
+        changed = False
+        m = len(tour_pts)
+        for i in range(m):
+            p_prev = tour_pts[(i - 1) % m]
+            p_cur = tour_pts[i]
+            p_next = tour_pts[(i + 1) % m]
+            v1x, v1y = p_cur[0] - p_prev[0], p_cur[1] - p_prev[1]
+            v2x, v2y = p_next[0] - p_cur[0], p_next[1] - p_cur[1]
+            l1 = math.hypot(v1x, v1y)
+            l2 = math.hypot(v2x, v2y)
+            if l1 < 1e-6 or l2 < 1e-6:
+                continue
+            cos_turn = (v1x * v2x + v1y * v2y) / (l1 * l2)
+            shortcut = math.hypot(p_next[0] - p_prev[0], p_next[1] - p_prev[1])
+            if cos_turn < 0.25 and shortcut <= 140.0 and not _seg_crosses_mask(p_prev, p_next, border_mask):
+                tour_pts.pop(i)
+                changed = True
+                break
+    best_tour = np.array(tour_pts, dtype=np.float64)
 
     # Convert rectified pixel coordinates -> world meters (origin bottom-left, +X right, +Y up).
     pts_world = np.column_stack(
