@@ -1,0 +1,272 @@
+"""Physical Wi-Fi FPV RC car backend with 20 Hz heartbeat and >500ms fail-safe watchdog."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from enum import Enum
+import threading
+import time
+
+from autonomous_rc.config import AppConfig
+from autonomous_rc.core.interfaces import CarBackend
+from autonomous_rc.core.types import (
+    BatteryLevel,
+    ControlCommand,
+    FramePacket,
+    VideoMetadata,
+)
+from autonomous_rc.hardware.battery import BatteryMonitor
+from autonomous_rc.hardware.protocol import RawDriveCommand, UdpCommandClient
+from autonomous_rc.hardware.rtsp_reader import LatestFrameGrabber
+
+
+class _BackendState(str, Enum):
+    CLOSED = "CLOSED"
+    OPEN_ARMED = "OPEN_ARMED"
+    ESTOPPED = "ESTOPPED"
+    FAULTED_STOPPED = "FAULTED_STOPPED"
+
+
+class PhysicalCarBackend(CarBackend):
+    """CarBackend adapter composing UdpCommandClient, LatestFrameGrabber, and BatteryMonitor."""
+
+    def __init__(
+        self,
+        config: AppConfig,
+        udp_client: UdpCommandClient | None = None,
+        grabber: LatestFrameGrabber | None = None,
+        battery_monitor: BatteryMonitor | None = None,
+        clock: Callable[[], float] = time.monotonic,
+        sleep_fn: Callable[[float], None] = time.sleep,
+    ) -> None:
+        self._config = config
+        self._clock = clock
+        self._sleep_fn = sleep_fn
+
+        self._udp = (
+            udp_client
+            if udp_client is not None
+            else UdpCommandClient(config, sleep_fn=sleep_fn)
+        )
+        self._grabber = (
+            grabber
+            if grabber is not None
+            else LatestFrameGrabber(
+                source=config.car.rtsp_url,
+                clock=clock,
+                connect_timeout_s=config.car.connect_timeout_s,
+                rtsp_transport=config.car.rtsp_transport,
+                ffmpeg_options=config.car.rtsp_ffmpeg_options,
+                buffer_size=config.car.rtsp_buffer_size,
+            )
+        )
+        self._battery = (
+            battery_monitor
+            if battery_monitor is not None
+            else BatteryMonitor(config.battery, clock=clock)
+        )
+
+        self._lock = threading.Lock()
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+        self._state = _BackendState.CLOSED
+        self._fault_reason: str | None = None
+        self._desired_command = ControlCommand.stop()
+        self._desired_raw = self._udp.neutral_raw
+
+    @property
+    def is_faulted(self) -> bool:
+        with self._lock:
+            return self._state == _BackendState.FAULTED_STOPPED
+
+    @property
+    def is_estopped(self) -> bool:
+        with self._lock:
+            return self._state == _BackendState.ESTOPPED
+
+    @property
+    def fault_reason(self) -> str | None:
+        with self._lock:
+            return self._fault_reason
+
+    @property
+    def last_command(self) -> ControlCommand:
+        with self._lock:
+            return self._desired_command
+
+    @property
+    def last_raw_command(self) -> RawDriveCommand:
+        with self._lock:
+            return self._desired_raw
+
+    def open(self) -> None:
+        """Start low-latency RTSP grabber, battery monitor, and 20 Hz control loop."""
+        with self._lock:
+            if self._state != _BackendState.CLOSED:
+                return
+
+        self._grabber.start()
+        self._battery.start()
+        self._stop_event.clear()
+
+        neutral = self._udp.neutral_raw
+        with self._lock:
+            self._state = _BackendState.OPEN_ARMED
+            self._fault_reason = None
+            self._desired_command = ControlCommand.stop()
+            self._desired_raw = neutral
+
+        self._thread = threading.Thread(
+            target=self._control_loop,
+            name="PhysicalCarControlLoop",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def _control_loop(self) -> None:
+        interval = self._config.safety.heartbeat_interval_s
+        while not self._stop_event.is_set():
+            self._control_tick()
+            self._stop_event.wait(timeout=interval)
+
+    def _control_tick(self) -> None:
+        with self._lock:
+            state = self._state
+            desired_raw = self._desired_raw
+
+        if state in {_BackendState.CLOSED, _BackendState.FAULTED_STOPPED}:
+            return
+
+        # Watchdog: check stream connectivity and frame freshness (>500 ms default).
+        age_ms = self._grabber.frame_age_ms()
+        watchdog_ms = self._config.safety.watchdog_timeout_ms
+        if not self._grabber.is_connected:
+            reason = self._grabber.last_error or "video stream disconnected"
+            self._trigger_fault(reason)
+            return
+        if age_ms > watchdog_ms:
+            self._trigger_fault(
+                f"video frame timeout ({age_ms:.0f} ms > {watchdog_ms:.0f} ms)"
+            )
+            return
+
+        if state == _BackendState.ESTOPPED:
+            neutral = self._udp.neutral_raw
+            self._udp.send_raw(neutral.steering, neutral.throttle)
+        elif state == _BackendState.OPEN_ARMED:
+            self._udp.send_raw(desired_raw.steering, desired_raw.throttle)
+
+    def _trigger_fault(self, reason: str) -> None:
+        neutral = self._udp.neutral_raw
+        with self._lock:
+            if self._state in {_BackendState.CLOSED, _BackendState.FAULTED_STOPPED}:
+                return
+            self._state = _BackendState.FAULTED_STOPPED
+            self._fault_reason = reason
+            self._desired_command = ControlCommand.stop()
+            self._desired_raw = neutral
+        # Dispatch stop burst outside lock to avoid blocking callers.
+        self._udp.send_stop_burst()
+
+    def read_frame(self) -> FramePacket | None:
+        """Return the single freshest FramePacket from LatestFrameGrabber."""
+        return self._grabber.get_latest()
+
+    def get_metadata(self) -> VideoMetadata:
+        return self._grabber.get_metadata()
+
+    def frame_age_ms(self) -> float:
+        return self._grabber.frame_age_ms()
+
+    def send_command(self, command: ControlCommand) -> None:
+        """Clamp and transmit a canonical ControlCommand if OPEN_ARMED."""
+        safe = command.clamped()
+        with self._lock:
+            if self._state != _BackendState.OPEN_ARMED:
+                return
+            raw = RawDriveCommand(
+                steering=self._udp.map_steering(safe.wheel),
+                throttle=self._udp.map_throttle(safe.speed),
+            )
+            self._desired_command = safe
+            self._desired_raw = raw
+        self._udp.send_raw(raw.steering, raw.throttle)
+
+    def send_reverse_smoke_test(self, wheel: float = 50.0) -> None:
+        """Manual smoke-test reverse command; ignored when faulted, estopped, or closed."""
+        safe_wheel = ControlCommand(wheel=wheel, speed=0.0).clamped().wheel
+        with self._lock:
+            if self._state != _BackendState.OPEN_ARMED:
+                return
+            raw = RawDriveCommand(
+                steering=self._udp.map_steering(safe_wheel),
+                throttle=self._udp.map_reverse_smoke_test(),
+            )
+            self._desired_command = ControlCommand(wheel=safe_wheel, speed=0.0)
+            self._desired_raw = raw
+        self._udp.send_raw(raw.steering, raw.throttle)
+
+    def emergency_stop(self) -> None:
+        """Immediately halt the car with repeated neutral-stop packets."""
+        neutral = self._udp.neutral_raw
+        with self._lock:
+            if self._state != _BackendState.CLOSED:
+                self._state = _BackendState.ESTOPPED
+            self._desired_command = ControlCommand.stop()
+            self._desired_raw = neutral
+        self._udp.send_stop_burst()
+
+    def clear_emergency_stop(self) -> bool:
+        """Re-arm from ESTOPPED to OPEN_ARMED only if the video stream is healthy."""
+        with self._lock:
+            if self._state != _BackendState.ESTOPPED:
+                return False
+            if (
+                not self._grabber.is_connected
+                or self._grabber.frame_age_ms() > self._config.safety.watchdog_timeout_ms
+            ):
+                return False
+            self._state = _BackendState.OPEN_ARMED
+            self._desired_command = ControlCommand.stop()
+            self._desired_raw = self._udp.neutral_raw
+            return True
+
+    def get_battery_status(self) -> BatteryLevel:
+        return self._battery.status()
+
+    def reset_battery(self) -> None:
+        self._battery.reset()
+
+    def close(self) -> None:
+        """Idempotently stop threads, dispatch safe stop burst, and release all resources."""
+        with self._lock:
+            already_closed = self._state == _BackendState.CLOSED
+            self._state = _BackendState.CLOSED
+            self._desired_command = ControlCommand.stop()
+            self._desired_raw = self._udp.neutral_raw
+
+        self._stop_event.set()
+        thread = self._thread
+        self._thread = None
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+
+        if not already_closed:
+            try:
+                self._udp.send_stop_burst()
+            except Exception:
+                pass
+
+        try:
+            self._battery.pause()
+        except Exception:
+            pass
+        try:
+            self._grabber.stop()
+        except Exception:
+            pass
+        try:
+            self._udp.close()
+        except Exception:
+            pass

@@ -18,7 +18,7 @@ Build an end-to-end **real-time autonomous driving framework** for a mini FPV RC
 - **Core Objective:** Given a live FPV video stream from the RC car, autonomously compute steering (`wheel`) and throttle (`speed`) commands in real time with **zero human-in-the-loop** during the race.
 - **Pass Threshold:** Complete at least **1 full lap in under 60 seconds** without leaving the lane.
 - **Competition Goal:** Maximize laps completed in 60 seconds while staying inside the lane.
-- **Generalization:** The physical track layout may change during TA sessions and the live class demo. **Never hardcode track geometry or memorize a fixed turn sequence.**
+- **Generalization:** The physical track layout and colors may change during TA sessions and the live class demo. **Never hardcode track geometry, a fixed turn sequence, or fixed road/marking colors.** The pipeline must adapt to any high-contrast color combination (e.g., black road with white dashes, pink road with black markings, white floor with black tape).
 - **Weighting (Instructor Emphasis):** ~75% of the engineering value is in **Video Processing (CV + Control)** and the **FPV Simulator**; ~25% is physical car integration.
 - **Physical Car Availability:** The user **already has the physical RC car in hand** (Wi-Fi FPV car). We can inspect its real stream and control API early so the simulator faithfully matches the real hardware.
 
@@ -35,9 +35,9 @@ Before designing interfaces or writing any hardware driver:
    `git clone https://github.com/naomital/my-car-control.git reference/my-car-control`
 2. Inspect every file in `reference/my-car-control` and document:
    - Exact communication protocol (HTTP / UDP / TCP / WebSocket), IP/ports, and packet format.
-   - Exact video stream source (MJPEG / RTSP / UDP / OpenCV VideoCapture URL), resolution, FPS, and frame encoding.
+   - Exact video stream source (MJPEG / RTSP / UDP / OpenCV VideoCapture URL), resolution, FPS, frame encoding, and whether a lower-resolution RTSP **sub-stream** is exposed for minimal latency.
    - Exact steering/throttle value ranges, deadzones, neutral values, and whether battery telemetry is exposed by the car's protocol.
-3. Note on real-world track baseline (from instructor): The default track is a **black road surface with a dashed white center line**. CV must robustly handle **gaps in the dashed line**, glare/reflections on indoor floors, and varying lighting.
+3. Note on real-world track baseline (from instructor): The default track is a **black road surface with a dashed white center line**, **but the system MUST remain Track-Color Agnostic** — supporting any contrasting road/marking color pair (e.g., pink/black, white/black) via configurable contrast/polarity or fast color-sampling calibration (`config.yaml` / Web UI) with zero hardcoded color values in code. CV must also robustly handle **gaps in the dashed line**, glare/reflections on indoor floors, and varying lighting.
 
 ---
 
@@ -53,10 +53,10 @@ Enforce strict separation of concerns so the **exact same Perception + Control l
 - **Concrete Backends:**
   1. `VideoFileBackend` — reads `.mp4` FPV recordings (from the course Drive folders or user-captured car video) for offline CV evaluation and overlay rendering.
   2. `SimulatorBackend` — drives the simulated FPV car and returns live simulated FPV frames + ground-truth telemetry (lap count, off-track events, lateral error) for benchmarking and parameter tuning.
-  3. `PhysicalCarBackend` — wraps the protocol from `reference/my-car-control`, includes a **threaded latest-frame grabber (Producer-Consumer with queue size 1)** to eliminate OpenCV buffer lag, plus a **watchdog / fail-safe** (auto-stop if connection drops or emergency stop is triggered) and **battery status monitoring** (Full / Medium / Empty — via car telemetry if available, or estimated via active driving runtime/voltage fallback).
+  3. `PhysicalCarBackend` — wraps the protocol from `reference/my-car-control`, configures OpenCV/FFmpeg **ultra-low-latency RTSP options** (`nobuffer`, `low_delay`, `CAP_PROP_BUFFERSIZE=1`, `rtsp_transport=udp` preference, and optional lower-resolution sub-stream selection), runs a continuous **Latest-Frame-Only** threaded grabber (discarding stale frames to prevent Buffer Bloat), plus a **watchdog / fail-safe** (auto-stop if connection drops or emergency stop is triggered) and **battery status monitoring** (Full / Medium / Empty — via car telemetry if available, or estimated via active driving runtime/voltage fallback).
 
 ### Perception & Control Pipeline (Real-Time, Target >= 20–30 FPS on CPU)
-1. **Preprocessing & ROI (Region of Interest):** Crop the lower trapezoid/band of the FPV frame (road ahead, ignoring ceiling/background clutter). Apply lightweight lighting normalization (e.g., CLAHE / grayscale + adaptive or HSV thresholding tuned for black asphalt + white dashed markings).
+1. **Preprocessing, Downscaling & ROI (Region of Interest):** Immediately **downscale** incoming frames and convert fast to a lightweight working color/contrast space at pipeline entry to minimize latency. Crop the lower trapezoid/band of the FPV frame (road ahead, ignoring ceiling/background clutter). Apply lightweight lighting normalization and **Track-Color Agnostic** segmentation via configurable contrast/polarity modes or fast color-sampling calibration (`config.yaml` / Web UI) — never hardcode specific road/line color thresholds in code.
 2. **Dashed Centerline Detection & Tracking:**
    - Detect candidate road boundaries and/or white dashed segments.
    - Because the center line is **dashed**, single-frame detection will encounter gaps. Implement **spatial interpolation / polynomial or linear fit** across lookahead scanlines AND **temporal smoothing / state persistence** (e.g., Exponential Moving Average or lightweight 1D Kalman Filter) so the estimated centerline stays smooth and continuous between dashes.
@@ -94,7 +94,8 @@ Every item below is explicitly required by `I2SE_Exe4.docx` and class notes. Kee
    - `overlay.mp4` — video with yellow centerline + wheel/speed overlay.
    - `telemetry.csv` — exact columns `time,frame,wheel,speed` logged at the original video frame rate (1 row per frame).
 6. **KISS Smartphone Web App**: Lightweight FastAPI/Flask server serving a mobile-friendly web UI accessible from any smartphone on the same network:
-   - Live MJPEG video stream (toggleable Raw / Overlay view).
+   - Live low-overhead video stream (**Binary WebSocket or FPS-capped MJPEG**, decoupled from the control loop so viewing adds zero latency to driving) with toggleable Raw / Overlay view.
+   - Quick contrast/polarity or color-sampling calibration controls (Track-Color Agnostic setup).
    - Big, touch-friendly **START AUTONOMOUS / EMERGENCY STOP** button.
    - Mode selector (Autonomous / Manual Test / Video Replay).
    - Live display of `Wheel %`, `Speed %`, FPS, and **Battery Status** (Full / Medium / Empty).
@@ -116,5 +117,5 @@ Every item below is explicitly required by `I2SE_Exe4.docx` and class notes. Kee
 ## 7. Engineering & Workflow Rules (Spec Kit vs. Fast Iteration)
 - **Use structured Spec-driven planning (e.g., Spec Kit / SRS-first)** for architecture, interfaces, recording schemas, Web API endpoints, and test plans.
 - **Use fast empirical iteration** for OpenCV thresholding, ROI geometry, dashed-line tracking, and PID gain tuning — keep all tunable parameters in a single `config.yaml` (never scattered across code).
-- **Real-Time Discipline:** Never block the control loop on disk I/O (video encoding or CSV flushing must be lightweight or offloaded to a background writer thread so steering latency stays minimal).
+- **Ultra-Low Latency & Real-Time Discipline:** End-to-end latency is critical: configure RTSP with OpenCV/FFmpeg low-latency flags (`nobuffer`, `low_delay`, `CAP_PROP_BUFFERSIZE=1`, `rtsp_transport=udp` preference, plus checking for a lower-resolution sub-stream), drain frames continuously on a **Latest-Frame-Only** thread to prevent Buffer Bloat, downscale early into a lightweight working space in perception, never block the control loop on disk I/O (offload video encoding and CSV flushing to background writer threads), and decouple Web UI video streaming (Binary WebSocket or FPS-capped MJPEG) from steering control.
 - **Safety First:** Any unhandled exception, lost video frame timeout (e.g., > 500 ms), or user tap on STOP must immediately send `speed=0, wheel=50` to the physical car.

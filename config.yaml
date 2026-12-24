@@ -1,0 +1,55 @@
+# Single-source configuration for I2SE Ex4: Autonomous FPV RC Car (Phase 1)
+
+car:
+  ip: "172.16.11.1"
+  control_port: 23458
+  rtsp_url: "rtsp://172.16.11.1/live/ch00_1"
+  rtsp_substream_candidates:
+    - "rtsp://172.16.11.1/live/ch00_1"
+    - "rtsp://172.16.11.1/live/ch00_0"
+    - "rtsp://172.16.11.1/live/ch01_1"
+  rtsp_transport: "udp"
+  rtsp_ffmpeg_options: "fflags;nobuffer|flags;low_delay|max_delay;0|reorder_queue_size;0"
+  rtsp_buffer_size: 1
+  connect_timeout_s: 5.0
+
+protocol:
+  base_packet_hex: "ca 47 d5 00 00 00 00 00 66 80 80 80 00 00 80 99"
+  steering_offset: 9
+  throttle_offset: 10
+  checksum_offset: 14
+  checksum_input_offsets: [9, 10, 11]
+
+steering:
+  center_byte: 128
+  min_byte: 64
+  max_byte: 192
+  step_percent: 10.0
+  invert: false
+
+throttle:
+  stop_byte: 128
+  forward_min_offset: 6
+  forward_max_offset: 10
+  reverse_test_offset: 10
+  invert: false
+
+safety:
+  heartbeat_interval_s: 0.05
+  watchdog_timeout_ms: 500.0
+  stop_burst_count: 10
+  stop_burst_interval_s: 0.05
+
+battery:
+  full_until_minutes: 8.0
+  medium_until_minutes: 14.0
+
+smoke_test:
+  default_clip_duration_s: 5.0
+  output_dir: "runs"
+  display_width: 640
+  display_height: 360
+  default_forward_speed: 60.0
+
+video_file:
+  fallback_fps: 25.0
