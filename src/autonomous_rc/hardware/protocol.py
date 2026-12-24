@@ -79,14 +79,14 @@ class UdpCommandClient:
         )
 
     def map_steering(self, wheel: float) -> int:
-        """Map canonical wheel [0.0, 100.0] (50.0 = straight) with separate left/right limits."""
+        """Map canonical wheel [0.0, 100.0] using center_byte trim and [min_byte, max_byte] stops."""
         cfg = self._config.steering
         clamped = max(0.0, min(100.0, float(wheel)))
         norm = (clamped - 50.0) / 50.0  # [-1.0 (left) .. 0.0 (straight) .. +1.0 (right)]
         sign = -1 if cfg.invert else 1
         max_offset = cfg.left_max_offset if norm < 0.0 else cfg.right_max_offset
         raw = round(cfg.center_byte + sign * norm * max_offset)
-        return _clamp_int(int(raw), 0, 255)
+        return _clamp_int(int(raw), cfg.min_byte, cfg.max_byte)
 
     def map_throttle(self, speed: float) -> int:
         """Map canonical speed [0.0, 100.0] using stop_byte, min_effective_byte, and max_effective_byte."""

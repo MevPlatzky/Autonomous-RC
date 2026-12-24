@@ -84,16 +84,24 @@ class BicycleCarPhysics:
         return frac * self._sim.max_speed_mps
 
     def _map_steer_rad(self, wheel_pct: float) -> float:
-        """Map canonical wheel [0, 100] to steering angle (rad, +CCW left, -CW right)."""
+        """Map canonical wheel [0, 100] -> raw byte around center_byte -> physical angle (rad)."""
+        cfg = self._steer
         clamped = max(0.0, min(100.0, float(wheel_pct)))
         norm = (clamped - 50.0) / 50.0  # [-1 left .. 0 straight .. +1 right]
-        if self._steer.invert:
-            norm = -norm
-        if norm < 0.0:
-            scale = self._steer.left_max_offset / 64.0
-            return -norm * scale * math.radians(self._sim.left_max_steer_deg)
-        scale = self._steer.right_max_offset / 64.0
-        return -norm * scale * math.radians(self._sim.right_max_steer_deg)
+        sign = -1.0 if cfg.invert else 1.0
+        max_offset = cfg.left_max_offset if norm < 0.0 else cfg.right_max_offset
+        raw_byte = int(round(cfg.center_byte + sign * norm * max_offset))
+        raw_byte = max(cfg.min_byte, min(cfg.max_byte, raw_byte))
+
+        if raw_byte < cfg.center_byte:
+            span = max(1, cfg.center_byte - cfg.min_byte)
+            frac = (cfg.center_byte - raw_byte) / float(span)
+            return frac * math.radians(self._sim.left_max_steer_deg)
+        if raw_byte > cfg.center_byte:
+            span = max(1, cfg.max_byte - cfg.center_byte)
+            frac = (raw_byte - cfg.center_byte) / float(span)
+            return -frac * math.radians(self._sim.right_max_steer_deg)
+        return 0.0
 
     def step(self, command: ControlCommand, dt_s: float) -> CarState:
         """Advance vehicle state by dt_s through the command latency FIFO."""

@@ -41,6 +41,8 @@ class SteeringConfig:
     right_max_offset: int
     step_percent: float
     invert: bool
+    min_byte: int = 0
+    max_byte: int = 255
 
 
 @dataclass(frozen=True)
@@ -174,10 +176,10 @@ class SimulationConfig:
     camera_pitch_deg: float = 2.5
     camera_hfov_deg: float = 105.0
     barrel_k1: float = -0.10
-    wheelbase_m: float = 0.075
+    wheelbase_m: float = 0.040
     max_speed_mps: float = 0.34
-    left_max_steer_deg: float = 28.0
-    right_max_steer_deg: float = 33.0
+    left_max_steer_deg: float = 13.7
+    right_max_steer_deg: float = 22.0
     throttle_response_tau_s: float = 0.08
     latency_frames: int = 1
     frame_drop_prob: float = 0.0
@@ -363,8 +365,10 @@ def _parse_protocol(raw: dict[str, Any]) -> ProtocolConfig:
 def _parse_steering(raw: dict[str, Any]) -> SteeringConfig:
     sec = _require_section(raw, "steering")
     center_byte = _require_int(sec, "center_byte", "steering")
-    if not (0 <= center_byte <= 255):
-        raise ValueError("'steering.center_byte' must be in range 0..255")
+    min_byte = _require_int(sec, "min_byte", "steering") if "min_byte" in sec else 0
+    max_byte = _require_int(sec, "max_byte", "steering") if "max_byte" in sec else 255
+    if not (0 <= min_byte < center_byte < max_byte <= 255):
+        raise ValueError("'steering' must satisfy 0 <= min_byte < center_byte < max_byte <= 255")
 
     left_max_offset = _require_int(sec, "left_max_offset", "steering")
     right_max_offset = _require_int(sec, "right_max_offset", "steering")
@@ -372,15 +376,6 @@ def _parse_steering(raw: dict[str, Any]) -> SteeringConfig:
         raise ValueError("'steering.left_max_offset' must be in range 1..127")
     if not (1 <= right_max_offset <= 127):
         raise ValueError("'steering.right_max_offset' must be in range 1..127")
-
-    for label, candidate in (
-        ("center_byte - left_max_offset", center_byte - left_max_offset),
-        ("center_byte + left_max_offset", center_byte + left_max_offset),
-        ("center_byte - right_max_offset", center_byte - right_max_offset),
-        ("center_byte + right_max_offset", center_byte + right_max_offset),
-    ):
-        if not (0 <= candidate <= 255):
-            raise ValueError(f"'steering' {label} ({candidate}) must remain in range 0..255")
 
     step_percent = _require_float(sec, "step_percent", "steering")
     if not (0.0 < step_percent <= 50.0):
@@ -393,6 +388,8 @@ def _parse_steering(raw: dict[str, Any]) -> SteeringConfig:
         right_max_offset=right_max_offset,
         step_percent=step_percent,
         invert=invert,
+        min_byte=min_byte,
+        max_byte=max_byte,
     )
 
 

@@ -22,7 +22,9 @@ protocol:
 
 steering:
   center_byte: 128
-  left_max_offset: 64   # Max left deflection from center_byte (128 - 64 = 64 when invert=false)
+  min_byte: 53          # Mechanical left steering stop verified on hardware
+  max_byte: 198         # Mechanical right steering stop verified on hardware
+  left_max_offset: 120   # Max left deflection from center_byte (128 - 64 = 64 when invert=false)
   right_max_offset: 64  # Max right deflection from center_byte (128 + 64 = 192 when invert=false); reduce if right turns are sharper
   step_percent: 10.0
   invert: false
@@ -30,7 +32,7 @@ steering:
 throttle:
   stop_byte: 128
   min_effective_byte: 138   # 0x8A verified slow-motion deadzone threshold (Phase 1 test)
-  max_effective_byte: 152   # Safe bounded upper cap for autonomous driving (tune empirically)
+  max_effective_byte: 185   # Safe bounded upper cap for autonomous driving (tune empirically)
   reverse_test_offset: 10
   invert: false
 
@@ -205,10 +207,10 @@ simulation:
   camera_pitch_deg: 2.5
   camera_hfov_deg: 105.0
   barrel_k1: -0.10
-  wheelbase_m: 0.075
+  wheelbase_m: 0.040
   max_speed_mps: 0.34
-  left_max_steer_deg: 28.0
-  right_max_steer_deg: 33.0
+  left_max_steer_deg: 13.7
+  right_max_steer_deg: 22.0
   throttle_response_tau_s: 0.08
   latency_frames: 1
   frame_drop_prob: 0.0

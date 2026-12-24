@@ -252,6 +252,7 @@ def _extract_real_track_eval_geometry(
         elif (
             40 <= area <= 750
             and max(bw, bh) < 95
+            and min(bw, bh) >= 4
             and rim_margin_px < cx < dst_w - rim_margin_px
             and rim_margin_px < cy < dst_h - rim_margin_px
         ):
@@ -267,9 +268,8 @@ def _extract_real_track_eval_geometry(
         raise ValueError(f"Too few dashed centerline anchors extracted ({len(raw_cands)})")
 
     med_db = float(np.median([d for _, _, d in raw_cands]))
-    db_min = max(22.0, 0.55 * med_db)
-    db_max = 1.55 * med_db
-    good = [(cx, cy) for cx, cy, db in raw_cands if db_min <= db <= db_max]
+    db_min = max(22.0, 0.45 * med_db)
+    good = [(cx, cy) for cx, cy, db in raw_cands if db >= db_min]
     if len(good) < 10:
         good = [(cx, cy) for cx, cy, _ in raw_cands]
 

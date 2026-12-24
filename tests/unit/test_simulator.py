@@ -36,6 +36,11 @@ def test_simulation_config_defaults_and_backward_compat(repo_root: Path, tmp_pat
     assert cfg.simulation.duration_s == pytest.approx(60.0)
     assert cfg.simulation.target_laps == 0
     assert cfg.simulation.stop_on_offtrack is False
+    assert cfg.simulation.right_max_steer_deg == pytest.approx(22.0)
+    assert cfg.simulation.left_max_steer_deg == pytest.approx(13.7)
+    assert cfg.simulation.wheelbase_m == pytest.approx(0.040)
+    assert cfg.steering.min_byte == 53
+    assert cfg.steering.max_byte == 198
     assert cfg.simulation.right_max_steer_deg > cfg.simulation.left_max_steer_deg
 
     # Omitting 'simulation:' section stays fully backward compatible.
@@ -139,8 +144,8 @@ def test_physics_deadzone_asymmetry_and_latency(default_config: AppConfig) -> No
     assert st_fwd.x_m > 0.5
     assert st_fwd.yaw_rad == pytest.approx(0.0, abs=1e-6)
 
-    # Asymmetric steering: right sharper than left (decoupled from live config.yaml offsets).
-    sym_steer = replace(default_config.steering, left_max_offset=64, right_max_offset=64)
+    # Asymmetric steering: right sharper than left using mechanical byte stops [53, 198].
+    sym_steer = replace(default_config.steering, center_byte=128, min_byte=53, max_byte=198, left_max_offset=120, right_max_offset=120)
     phys_l = BicycleCarPhysics(sim_cfg, sym_steer, default_config.throttle)
     phys_r = BicycleCarPhysics(sim_cfg, sym_steer, default_config.throttle)
     phys_l.reset(0.5, 0.2, 0.0)
@@ -149,6 +154,19 @@ def test_physics_deadzone_asymmetry_and_latency(default_config: AppConfig) -> No
     st_r = phys_r.step(ControlCommand(wheel=100.0, speed=100.0), 0.2)
     assert st_l.yaw_rad > 0.0 and st_r.yaw_rad < 0.0
     assert abs(st_r.yaw_rad) > abs(st_l.yaw_rad)
+    # Turning radius sanity: R_right ~ 0.099 m < R_left ~ 0.164 m
+    r_left = sim_cfg.wheelbase_m / math.tan(abs(st_l.steer_rad))
+    r_right = sim_cfg.wheelbase_m / math.tan(abs(st_r.steer_rad))
+    assert 0.09 < r_right < 0.11
+    assert 0.15 < r_left < 0.18
+
+    # Non-128 center_byte trim (e.g. 107) tracks straight at wheel=50 and steers both ways.
+    trim_steer = replace(sym_steer, center_byte=107)
+    phys_t = BicycleCarPhysics(sim_cfg, trim_steer, default_config.throttle)
+    phys_t.reset(0.5, 0.2, 0.0)
+    assert phys_t.step(ControlCommand(wheel=50.0, speed=100.0), 0.1).yaw_rad == pytest.approx(0.0, abs=1e-6)
+    assert phys_t.step(ControlCommand(wheel=0.0, speed=100.0), 0.1).steer_rad == pytest.approx(math.radians(13.7))
+    assert phys_t.step(ControlCommand(wheel=100.0, speed=100.0), 0.1).steer_rad == pytest.approx(-math.radians(22.0))
 
     # Latency FIFO delay.
     lat_cfg = replace(default_config.simulation, latency_frames=2, throttle_response_tau_s=0.0)
