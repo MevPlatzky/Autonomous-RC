@@ -299,19 +299,67 @@ def test_detection_is_independent_of_camera_resolution(default_config: AppConfig
         assert bool(r.left_border_points) == bool(results[0].left_border_points)
 
 
-def test_turn_in_and_wide_entry_are_signed_and_off_by_default(default_config: AppConfig) -> None:
+def test_early_turn_in_is_signed_and_off_by_default(default_config: AppConfig) -> None:
     base = default_config.perception
     early = replace(base, turn_in_bias=0.4, turn_in_start_z=6.0, turn_in_full_z=4.0)
-    wide = replace(base, wide_entry_bias=0.2, wide_entry_z=9.0, turn_in_start_z=2.0, turn_in_full_z=1.0)
     for flip, side in ((False, 1.0), (True, -1.0)):  # the frame shows a right turn
         frame = _turn_frame()
         frame = frame[:, ::-1].copy() if flip else frame
         bias = {}
-        for name, cfg in (("base", base), ("early", early), ("wide", wide)):
+        for name, cfg in (("base", base), ("early", early)):
             detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
             for i in range(12):
                 est = detector.detect(FramePacket(i * 0.04, i, frame))
             bias[name] = side * est.edge_bias
             assert side * est.preview_heading > 0.3
         assert bias["early"] > bias["base"] + 0.2
-        assert bias["wide"] < bias["base"] - 0.1
+
+
+def _hairpin_frame() -> np.ndarray:
+    """Right turn as filmed at 1:30 of the live run: near dash left of center, the rest bending right."""
+    frame = np.full((360, 640, 3), _PINK, dtype=np.uint8)
+    frame[:225] = (110, 120, 130)
+    rail = np.array([[0, 305], [200, 262], [420, 246], [639, 241]], dtype=np.int32)
+    cv2.polylines(frame, [rail.reshape(-1, 1, 2)], False, _INK_ON_PINK, 4, cv2.LINE_AA)
+    cv2.line(frame, (245, 356), (278, 326), _INK_ON_PINK, 10, cv2.LINE_AA)
+    cv2.line(frame, (304, 310), (386, 286), _INK_ON_PINK, 7, cv2.LINE_AA)
+    cv2.line(frame, (424, 277), (500, 270), _INK_ON_PINK, 5, cv2.LINE_AA)
+    cv2.line(frame, (540, 266), (636, 263), _INK_ON_PINK, 4, cv2.LINE_AA)
+    return frame
+
+
+def test_dash_chain_sees_the_turn_the_near_dash_hides(default_config: AppConfig) -> None:
+    """Regression: following only the near dash steered the live car left into a right turn."""
+    cfg = replace(default_config.perception, dash_chain_z=4.0)
+    for flip, side in ((False, 1.0), (True, -1.0)):
+        frame = _hairpin_frame()
+        frame = frame[:, ::-1].copy() if flip else frame
+        detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
+        for i in range(8):
+            est = detector.detect(FramePacket(i * 0.04, i, frame))
+        assert side * est.preview_heading > 0.5
+
+
+def test_dash_chain_never_links_across_a_solid_border(default_config: AppConfig) -> None:
+    cfg = replace(default_config.perception, dash_chain_z=6.0)
+    detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
+    rails = np.zeros((151, 360), dtype=np.int32)
+    detector._dash_centroids = np.array([[180.0, 130.0], [180.0, 70.0], [230.0, 45.0]])
+    assert detector._dash_chain_heading(rails, (180.0, 130.0), 360, 151) > 0.1
+    rails[100, :] = 1
+    assert detector._dash_chain_heading(rails, (180.0, 130.0), 360, 151) is None
+
+
+def test_left_turns_are_previewed_farther_than_right_turns(default_config: AppConfig) -> None:
+    """The car's left circle is wider, so turn_in_left_extra_z extends the reach for left bends only."""
+    rails = np.zeros((151, 360), dtype=np.int32)
+    for side in (1.0, -1.0):
+        dashes = np.array([[180.0, 130.0], [180.0 + side * 8, 60.0], [180.0 + side * 60, 20.0]])
+        out = []
+        for extra in (0.0, 2.0):
+            cfg = replace(default_config.perception, dash_chain_z=2.0, turn_in_left_extra_z=extra)
+            detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
+            detector._dash_centroids = dashes
+            out.append(side * detector._dash_chain_heading(rails, (180.0, 130.0), 360, 151))
+        assert out[0] > 0.0
+        assert out[1] == out[0] if side > 0 else out[1] > out[0] + 0.05

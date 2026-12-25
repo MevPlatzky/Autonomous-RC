@@ -106,6 +106,9 @@ _TURN_IN_ALPHA = 0.5  # smoothing of the early turn-in push
 _OFF_HUE_FRACTION = 0.25  # share of off-hue pixels that disqualifies a component
 _BIAS_ALPHA = 0.25  # smoothing of the edge push, so border noise never shakes the wheel
 _HEADING_ALPHA = 0.5  # smoothing of the signed lane heading used for early turn-in
+_CHAIN_MAX_Z = 7.0  # dashes farther than this are too few pixels to place reliably
+_CHAIN_MAX_GAP_Z = 2.6  # longest distance between consecutive dash centers
+_CHAIN_MIN_ALIGN = 0.3  # cosine of the sharpest bend accepted between consecutive dashes
 _JOIN_GAP_PX = 24  # max column gap (working-width pixels) bridged between border pieces
 _EDGE_Z = 2.5  # borders within this range contribute to the edge push
 
@@ -145,6 +148,7 @@ class LaneDetector:
         self._smoothed_bias = 0.0
         self._smoothed_heading = 0.0
         self._smoothed_turn_in = 0.0
+        self._dash_centroids: np.ndarray = np.empty((0, 2))  # (u, v) of dashes in any orientation
 
     @staticmethod
     def _build_morph_kernel(profile: TrackProfileConfig) -> np.ndarray:
@@ -241,6 +245,7 @@ class LaneDetector:
             enhanced, profile.contrast_threshold, 255, cv2.THRESH_BINARY
         )
 
+        self._dash_centroids = np.empty((0, 2))
         rail_labels = self._find_rails(off_hue_map, gray, enhanced, trap_mask)
 
         # Suppress high-saturation distractors (e.g., colored curbs/grass on Track A)
@@ -361,11 +366,17 @@ class LaneDetector:
             cv2.max(enhanced, tall), profile.contrast_threshold, 255, cv2.THRESH_BINARY
         )
         strokes = cv2.bitwise_and(strokes, trap_mask)
-        num, labels, stats, _ = cv2.connectedComponentsWithStats(strokes, connectivity=8)
+        num, labels, stats, centroids = cv2.connectedComponentsWithStats(strokes, connectivity=8)
         long_enough = (stats[:, cv2.CC_STAT_WIDTH] > self._cfg.border_min_width_ratio * roi_w) | (
             stats[:, cv2.CC_STAT_HEIGHT] > profile.max_dash_height_ratio * roi_h
         )
         long_enough[0] = False
+        if self._cfg.dash_chain_z > 0.0:
+            area = stats[:, cv2.CC_STAT_AREA]
+            short = ~long_enough & (area >= profile.min_component_area) & (area <= profile.max_component_area)
+            short[0] = False
+            short &= ~self._off_hue_labels(off_hue_map, labels, area)
+            self._dash_centroids = centroids[short]
         if not np.any(long_enough):
             return np.zeros((roi_h, roi_w), dtype=np.int32)
         long_enough &= ~self._off_hue_labels(off_hue_map, labels, stats[:, cv2.CC_STAT_AREA])
@@ -562,9 +573,9 @@ class LaneDetector:
             ahead = np.abs(gx) < 0.4 * half
             if np.any(ahead):
                 preview = (_FAR_Z - float(np.min(gz[ahead]))) / (_FAR_Z - _BRAKE_Z)
-            crossing, approach = self._crossing_push(rails, roi_w, roi_h, half)
+            crossing = self._crossing_push(rails, roi_w, roi_h, half)
             push += crossing
-            turn_in = self._cfg.turn_in_bias * crossing - self._cfg.wide_entry_bias * approach
+            turn_in = self._cfg.turn_in_bias * crossing
             bias = self._cfg.edge_bias_max * float(np.clip(push, -1.0, 1.0))
         if len(ys) >= 2:
             gx2, gz2 = self._to_ground(np.array(xs), np.array(ys), roi_w, roi_h)
@@ -574,19 +585,15 @@ class LaneDetector:
             preview = max(preview, abs(heading))
         return bias, float(np.clip(preview, 0.0, 1.0)), heading, turn_in
 
-    def _crossing_push(
-        self, rails: list[np.ndarray], roi_w: int, roi_h: int, half: float
-    ) -> tuple[float, float]:
-        """Return ([-1, 1] push, upcoming turn side) for a border crossing ahead (outer wall of a turn).
+    def _crossing_push(self, rails: list[np.ndarray], roi_w: int, roi_h: int, half: float) -> float:
+        """[-1, 1] push away from a border that crosses in front of the car (outer wall of a turn).
 
         The border runs from beside the car to the side the lane turns to, so steering starts
-        before the dashes at the near lookahead row have moved. While the border is still beyond
-        the turn-in distance the push is 0 and the side is reported, so a wide entry can be set up.
+        before the dashes at the near lookahead row have moved.
         """
         start_z, full_z = self._cfg.turn_in_start_z, self._cfg.turn_in_full_z
-        best_z = max(start_z, self._cfg.wide_entry_z)
+        best_z = start_z
         push = 0.0
-        approach = 0.0
         for rail in rails:
             gx, gz = self._to_ground(rail[:, 0], rail[:, 1], roi_w, roi_h)
             ahead = np.abs(gx) < 0.4 * half
@@ -598,9 +605,62 @@ class LaneDetector:
             z -= self._cfg.turn_in_left_extra_z if turn_side < 0.0 else 0.0
             if z < best_z:
                 best_z = z
-                push = turn_side * float(np.clip((start_z - z) / (start_z - full_z), 0.0, 1.0))
-                approach = turn_side if z >= start_z else 0.0
-        return push, approach
+                push = turn_side * min(1.0, (start_z - z) / (start_z - full_z))
+        return push
+
+    def _dash_chain_heading(
+        self, rail_labels: np.ndarray, start: tuple[float, float] | None, roi_w: int, roi_h: int
+    ) -> float | None:
+        """Signed bearing (+/-1 = 45 deg) of the lane one preview length along the dash sequence.
+
+        Row bands cannot follow a sharp turn: there the next dashes lie almost horizontally and
+        beside the nearest one, not above it. Linking dash to dash on the ground plane can.
+        """
+        pts = self._dash_centroids
+        if len(pts) < 2:
+            return None
+        gx, gz = self._to_ground(pts[:, 0], pts[:, 1], roi_w, roi_h)
+        usable = gz < _CHAIN_MAX_Z
+        pts, ground = pts[usable], np.column_stack([gx, gz])[usable]
+        if len(pts) < 2:
+            return None
+        if start is not None:
+            first = int(np.argmin(np.hypot(pts[:, 0] - start[0], pts[:, 1] - start[1])))
+        else:
+            first = int(np.argmin(np.hypot(ground[:, 0], ground[:, 1])))
+            if self._crosses_rail(rail_labels, 0.5 * roi_w, roi_h - 1.0, *pts[first]):
+                return None
+        free = np.ones(len(pts), dtype=bool)
+        free[first] = False
+        path = [np.zeros(2), ground[first]]
+        length = float(np.hypot(*ground[first]))
+        direction = np.array([0.0, 1.0])
+        current = first
+        # The wider left turning circle needs the same turn to be seen from farther out.
+        left_reach = self._cfg.dash_chain_z + self._cfg.turn_in_left_extra_z
+        while length < left_reach:
+            step = ground - ground[current]
+            dist = np.maximum(np.hypot(step[:, 0], step[:, 1]), 1e-6)
+            align = (step @ direction) / dist
+            min_align = _CHAIN_MIN_ALIGN if len(path) > 2 else 0.0
+            cost = np.where(free & (dist < _CHAIN_MAX_GAP_Z) & (align > min_align), dist * (2.0 - align), np.inf)
+            nxt = int(np.argmin(cost))
+            if not np.isfinite(cost[nxt]) or self._crosses_rail(rail_labels, *pts[current], *pts[nxt]):
+                break
+            path.append(ground[nxt])
+            length += float(dist[nxt])
+            direction = step[nxt] / dist[nxt]
+            free[nxt] = False
+            current = nxt
+        if len(path) < 3:
+            return None
+        nodes = np.array(path)
+        along = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(nodes, axis=0).T))])
+        reach = np.minimum([self._cfg.dash_chain_z, left_reach], along[-1])
+        x, z = np.interp(reach, along, nodes[:, 0]), np.interp(reach, along, nodes[:, 1])
+        bearing = np.arctan2(x, np.maximum(z, 1e-3)) / (0.25 * math.pi)
+        side = 1 if bearing[1] < min(float(bearing[0]), 0.0) else 0
+        return float(np.clip(bearing[side], -1.0, 1.0))
 
     @staticmethod
     def _crosses_rail(rail_labels: np.ndarray, x0: float, y0: float, x1: float, y1: float) -> bool:
@@ -869,6 +929,10 @@ class LaneDetector:
         if from_rail and len(matched_ys) < 2:  # only the aim point is known: use its bearing
             bearing = math.atan2(rail_target_x - 0.5 * roi_w, self._cfg.focal_ratio * roi_w)
             heading = float(np.clip(bearing / (0.25 * math.pi), -1.0, 1.0))
+        if self._cfg.dash_chain_z > 0.0:
+            near = (matched_xs[0], matched_ys[0]) if matched_ys and not used_border_fallback else None
+            chained = self._dash_chain_heading(rail_labels, near, roi_w, roi_h)
+            heading = heading if chained is None else chained
         self._smoothed_heading += _HEADING_ALPHA * (heading - self._smoothed_heading)
         self._smoothed_bias += _BIAS_ALPHA * (edge_bias - self._smoothed_bias)
         self._smoothed_turn_in += _TURN_IN_ALPHA * (turn_in - self._smoothed_turn_in)

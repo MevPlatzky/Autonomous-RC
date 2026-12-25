@@ -212,7 +212,7 @@ def test_new_driving_fields_default_to_previous_behaviour(default_config: AppCon
     control, perception = default_config.control, default_config.perception
     assert (control.left_steer_gain, control.preview_steer_gain, control.lane_bias) == (1.0, 0.0, 0.0)
     assert (control.speed_deadband, control.lost_hold_s) == (0.0, 0.0)
-    assert (perception.turn_in_bias, perception.wide_entry_bias) == (0.0, 0.0)
+    assert (perception.turn_in_bias, perception.dash_chain_z) == (0.0, 0.0)
 
 
 @pytest.mark.parametrize(
@@ -229,8 +229,7 @@ def test_new_driving_fields_default_to_previous_behaviour(default_config: AppCon
         ("perception", "turn_in_bias", 2.0),
         ("perception", "turn_in_full_z", 4.5),
         ("perception", "turn_in_left_extra_z", -0.1),
-        ("perception", "wide_entry_bias", 0.8),
-        ("perception", "wide_entry_z", 0.0),
+        ("perception", "dash_chain_z", 11.0),
     ],
 )
 def test_invalid_driving_fields_rejected(
@@ -240,3 +239,12 @@ def test_invalid_driving_fields_rejected(
     raw[section][key] = bad_value
     with pytest.raises(ValueError):
         load_config(_write_yaml(tmp_path, raw))
+
+
+def test_night_config_keeps_the_calibrated_car(repo_root: Path) -> None:
+    tuned = load_config(repo_root / "config.tuned.yaml")
+    night = load_config(repo_root / "config.night.yaml")
+    assert (night.steering, night.throttle) == (tuned.steering, tuned.throttle)
+    assert (night.simulation, night.safety, night.protocol) == (tuned.simulation, tuned.safety, tuned.protocol)
+    assert (night.steering.center_byte, night.throttle.stop_byte) == (113, 128)
+    assert 0.3 <= night.control.lost_hold_s <= 0.6

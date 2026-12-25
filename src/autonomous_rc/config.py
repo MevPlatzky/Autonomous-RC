@@ -137,8 +137,8 @@ class PerceptionConfig:
     turn_in_start_z: float = 4.0
     turn_in_full_z: float = 2.5
     turn_in_left_extra_z: float = 0.0
-    wide_entry_bias: float = 0.0
-    wide_entry_z: float = 7.0
+    # Follow the dash sequence on the ground plane to this path length for preview_heading (0 = off).
+    dash_chain_z: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -725,12 +725,9 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
     turn_in_left = _optional_float(sec, "turn_in_left_extra_z", "perception", 0.0)
     if not (0.0 <= turn_in_left <= 5.0):
         raise ValueError("'perception.turn_in_left_extra_z' must be in range [0, 5]")
-    wide_bias = _optional_float(sec, "wide_entry_bias", "perception", 0.0)
-    if not (0.0 <= wide_bias <= 0.5):
-        raise ValueError("'perception.wide_entry_bias' must be in range [0, 0.5]")
-    wide_z = _optional_float(sec, "wide_entry_z", "perception", 7.0)
-    if not (0.0 < wide_z <= 10.0):
-        raise ValueError("'perception.wide_entry_z' must be in range (0, 10]")
+    chain_z = _optional_float(sec, "dash_chain_z", "perception", 0.0)
+    if not (0.0 <= chain_z <= 10.0):
+        raise ValueError("'perception.dash_chain_z' must be in range [0, 10]")
 
     return PerceptionConfig(
         working_width=working_width,
@@ -765,8 +762,7 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
         turn_in_start_z=turn_in_start,
         turn_in_full_z=turn_in_full,
         turn_in_left_extra_z=turn_in_left,
-        wide_entry_bias=wide_bias,
-        wide_entry_z=wide_z,
+        dash_chain_z=chain_z,
     )
 
 
