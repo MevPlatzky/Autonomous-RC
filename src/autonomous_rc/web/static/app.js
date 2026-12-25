@@ -25,6 +25,7 @@ const ERRORS = {
   not_connected: "אין חיבור לרכב.", track_missing: "תמונת המסלול חסרה בתיקייה reference/images.",
   stale_start: "לחיצת START התיישנה, כי בינתיים נשלחה עצירה. לחצו שוב.", shutting_down: "התוכנה נסגרת.",
   car_is_driving: "אי אפשר לנגן הקלטות בזמן שהרכב האמיתי נוסע.", lap_unavailable: "אפשר לסמן הקפה רק בזמן נסיעה.",
+  bad_config: "הקונפיג הזה לא נמצא במחשב.",
 };
 
 async function api(path, body, extra = {}) {
@@ -93,6 +94,7 @@ async function showSetup() {
         $("trackList").append(label);
       });
     }
+    text("setupCfg", configLabel(chosenConfig()));
   } catch (err) { $("setupErr").textContent = explain(err); }
   syncSetup(true);
 }
@@ -106,6 +108,13 @@ function syncSetup(modeChanged) {
 }
 form.addEventListener("change", e => syncSetup(e.target.name === "mode"));
 $("cap").addEventListener("input", () => syncSetup(false));
+
+// The choice lasts as long as this browser tab. Without one, the server default is used.
+function chosenConfig() {
+  const saved = store.get("rc-config");
+  return info.configs.some(c => c.name === saved) ? saved : info.config;
+}
+const configLabel = name => name + (info.configs.find(c => c.name === name)?.experimental ? " (ניסיוני)" : "");
 
 let creating = false;
 async function openSession(options) {
@@ -121,8 +130,9 @@ form.addEventListener("submit", async e => {
   e.preventDefault();
   const f = new FormData(form);
   try {
+    await getInfo();
     await openSession({
-      mode: f.get("mode"), track: f.get("track"), direction: f.get("direction"), profile: f.get("profile"),
+      config: chosenConfig(), mode: f.get("mode"), track: f.get("track"), direction: f.get("direction"), profile: f.get("profile"),
       speed_cap: +$("cap").value, auto_stop: $("autoStop").checked, record: $("record").checked, pause_on_lost: !$("autoResume").checked,
     });
   } catch (err) {
@@ -208,8 +218,9 @@ $("live").addEventListener("error", () => {
 function onState(s) {
   const old = state;
   if (route !== "drive") return;
-  state = s;
+  if (reopening) return; // between two sessions
   if (s.phase === "none") { location.replace("#setup"); return; }
+  state = s;
   if (old && old.phase !== "open" && s.phase === "open") showVideo();
   if (old && old.phase === "open") {
     if (s.status === "lost" && old.status !== "lost" && old.state === "RUNNING") Sound.lost();
@@ -330,12 +341,53 @@ function veil(s) {
 async function retry() {
   const saved = store.get("rc-options");
   if (!saved) { location.hash = "#setup"; return; }
-  try { await api("/api/session/close", {}); await openSession(JSON.parse(saved)); } catch (err) { toast(explain(err)); }
+  await reopen(JSON.parse(saved));
 }
-const ADV = [["config", "config"], ["profile", "profile"], ["PID", null], ["lane", "lane"], ["confidence", "confidence"], ["lateral error", "lateral_error"],
+let reopening = false;
+async function reopen(options) {
+  if (reopening) return false;
+  reopening = true;
+  try {
+    await api("/api/session/close", {});
+    for (let tries = 8; ; tries--) { // the camera may need a few seconds to let go
+      try { await openSession(options); return true; } catch (err) {
+        if (err.code !== "still_closing" || !tries || route !== "drive") throw err;
+        await new Promise(done => setTimeout(done, 500));
+      }
+    }
+  } catch (err) { toast(explain(err)); return false; } finally { reopening = false; }
+}
+
+/* A config is loaded when a session opens, so switching reopens the session (stopped, at START). */
+async function showConfigs() {
+  try { await getInfo(); } catch { return; }
+  if (!$("cfgSel").options.length) $("cfgSel").append(...info.configs.map(c => el("option", { value: c.name, textContent: configLabel(c.name) })));
+  if (state) syncConfig(state);
+}
+function syncConfig(s) {
+  const sel = $("cfgSel");
+  sel.disabled = reopening || s.phase === "connecting" || s.state === "RUNNING" || !isOwner();
+  if (!info || reopening) return;
+  if (sel.value !== s.adv.config) sel.value = s.adv.config;
+  text("cfgNow", configLabel(s.adv.config));
+}
+$("cfgSel").addEventListener("change", async () => {
+  const name = $("cfgSel").value, s = state;
+  $("cfgSel").blur();
+  if (!s || running() || pending === "start" || !isOwner()) { if (s) syncConfig(s); return; }
+  const before = store.get("rc-config");
+  store.set("rc-config", name);
+  const ok = await reopen({
+    ...JSON.parse(store.get("rc-options") || "{}"), config: name, mode: s.mode, track: s.track, direction: s.direction,
+    profile: s.profile, speed_cap: s.cap, auto_stop: s.race.auto_stop,
+  });
+  if (!ok) store.set("rc-config", before || "");
+});
+const ADV = [["config", "config"], ["send failures in a row / total", "send_failures"], ["profile", "profile"], ["PID", null], ["lane", "lane"], ["confidence", "confidence"], ["lateral error", "lateral_error"],
   ["curvature", "curvature"], ["preview turn", "preview_turn"], ["edge bias", "edge_bias"], ["detect+PID+send ms", "detect_ms"], ["frame age ms", "frame_age_ms"],
   ["bytes steer/throttle", "bytes"], ["battery (estimate)", "battery"], ["rec. frames dropped", "record_dropped"], ["rec. error", "record_error"], ["message", "message"]];
 function advanced(s) {
+  syncConfig(s);
   const a = s.adv, rows = ADV.map(([label, key]) => [label, key ? a[key] : [a.kp, a.ki, a.kd].join(" / ")]);
   rows.push(["wheel raw", s.wheel], ["off track", s.race.off_track], ["shortcuts", s.race.shortcuts], ["error", s.error]);
   $("advList").replaceChildren(...rows.filter(r => r[1] !== undefined && r[1] !== null && r[1] !== "")
@@ -354,7 +406,8 @@ $("estopBtn").addEventListener("click", e => { if (e.detail === 0) estop(); }); 
 onClick("viewBtn", () => { view = view === "overlay" ? "raw" : "overlay"; $("viewBtn").setAttribute("aria-pressed", view === "overlay"); text("viewBtn", view === "overlay" ? "סימונים" : "בלי סימונים"); showVideo(); });
 function syncMute() { text("muteBtn", Sound.muted ? "UNMUTE" : "MUTE"); $("muteBtn").setAttribute("aria-pressed", Sound.muted); }
 onClick("muteBtn", () => { Sound.setMuted(!Sound.muted); syncMute(); });
-onClick("advBtn", () => { $("adv").hidden = !$("adv").hidden; $("advBtn").setAttribute("aria-expanded", !$("adv").hidden); if (state) advanced(state); });
+onClick("advBtn", () => { $("adv").hidden = !$("adv").hidden; $("advBtn").setAttribute("aria-expanded", !$("adv").hidden); showConfigs(); if (state) advanced(state); });
+onClick("soundTest", () => { if (Sound.muted) toast("הצלילים מושתקים. לחצו UNMUTE."); else Sound.test(); });
 onClick("advClose", () => { $("adv").hidden = true; $("advBtn").setAttribute("aria-expanded", "false"); });
 
 // SPACE is handled here only: cancelling both events keeps a focused button from firing as well.

@@ -102,11 +102,99 @@ def test_send_error_faults_and_neutral_resumes_when_the_link_returns(
     assert backend.link_ok is False  # closed: nothing can be delivered any more
 
 
+def _manual_backend(default_config: AppConfig) -> tuple[PhysicalCarBackend, MockUdpTransport, FakeClock]:
+    """Heartbeat slowed to a standstill, so the test alone decides which packet fails and when."""
+    clock = FakeClock()
+    slow = replace(default_config, safety=replace(default_config.safety, stop_burst_interval_s=0.0))
+    slow = replace(slow, safety=replace(slow.safety, heartbeat_interval_s=60.0))
+    transport = MockUdpTransport()
+    cap = FakeVideoCapture(frames=[make_test_frame(1)], loop=True, read_delay_s=0.005)
+    backend = PhysicalCarBackend(
+        slow,
+        udp_client=UdpCommandClient(slow, transport=transport, sleep_fn=lambda _: None),
+        grabber=LatestFrameGrabber("fake", capture_factory=lambda _: cap, clock=clock, connect_timeout_s=2.0),
+        battery_monitor=BatteryMonitor(slow.battery, clock=clock),
+        clock=clock,
+        sleep_fn=lambda _: None,
+    )
+    backend.open()
+    assert _wait(lambda: len(transport.snapshot()) >= 1)  # the only heartbeat has passed
+    return backend, transport, clock
+
+
+def _broken(payload: bytes, address: tuple[str, int]) -> None:
+    raise OSError(10051, "network unreachable")
+
+
+DRIVE = ControlCommand(wheel=50.0, speed=100.0)
+
+
+def test_isolated_send_failures_keep_driving_and_a_success_resets_the_counter(default_config: AppConfig) -> None:
+    backend, transport, _ = _manual_backend(default_config)
+    deliver = transport.send
+    try:
+        for failures in (1, 3, 3):  # 7 in total, but never 4 in a row
+            transport.send = _broken  # type: ignore[method-assign]
+            for _ in range(failures):
+                backend.send_command(DRIVE)
+            assert backend.send_failures == failures and not backend.is_faulted
+            transport.send = deliver  # type: ignore[method-assign]
+            transport.clear()
+            backend.send_command(DRIVE)
+            assert transport.snapshot()[-1][0][10] == default_config.throttle.max_effective_byte
+            assert backend.send_failures == 0 and backend.link_ok and not backend.is_faulted
+        assert backend.send_failures_total == 7
+    finally:
+        backend.close()
+
+
+def test_fourth_send_failure_in_a_row_stops_the_car(default_config: AppConfig) -> None:
+    backend, transport, _ = _manual_backend(default_config)
+    deliver = transport.send
+    try:
+        transport.send = _broken  # type: ignore[method-assign]
+        for _ in range(3):
+            backend.send_command(DRIVE)
+        assert not backend.is_faulted
+        backend.send_command(DRIVE)
+        assert backend.is_faulted and backend.last_command == ControlCommand.stop()
+
+        transport.send = deliver  # type: ignore[method-assign]
+        transport.clear()
+        backend.send_command(DRIVE)  # a link that recovers must not resume the drive by itself
+        backend._control_tick()
+        assert transport.snapshot() and _only_neutral(transport) and backend.is_faulted
+    finally:
+        backend.close()
+
+
+def test_send_silence_stops_the_car_before_the_fourth_failure(default_config: AppConfig) -> None:
+    backend, transport, clock = _manual_backend(default_config)
+    try:
+        backend.send_command(DRIVE)
+        transport.send = _broken  # type: ignore[method-assign]
+        clock.advance(0.2)
+        backend.send_command(DRIVE)
+        assert not backend.is_faulted
+        clock.advance(0.11)
+        backend.send_command(DRIVE)
+        assert backend.send_failures == 2 and backend.is_faulted
+    finally:
+        backend.close()
+
+
 def test_camera_freeze_after_a_dropped_packet_still_stops_the_car(default_config: AppConfig) -> None:
     """One failed heartbeat used to kill the watchdog thread and leave the last throttle active."""
     clock = FakeClock()
-    cap = FakeVideoCapture(frames=[make_test_frame(1)], loop=True, read_delay_s=0.005)
-    backend, transport = _make_backend(default_config, cap=cap, clock=clock)
+    freeze = threading.Event()
+
+    def frame_fn(idx: int):
+        if idx == 0:
+            return True, make_test_frame(0)
+        freeze.wait(timeout=5.0)
+        return False, None
+
+    backend, transport = _make_backend(default_config, cap=FakeVideoCapture(frame_fn=frame_fn), clock=clock)
     deliver, failed = transport.send, threading.Event()
 
     def flaky(payload: bytes, address: tuple[str, int]) -> None:
@@ -115,13 +203,19 @@ def test_camera_freeze_after_a_dropped_packet_still_stops_the_car(default_config
             raise OSError("one bad packet")
         deliver(payload, address)
 
-    with backend:
+    try:
+        backend.open()
         transport.send = flaky  # type: ignore[method-assign]
         backend.send_command(ControlCommand(wheel=50.0, speed=100.0))
-        assert failed.wait(1.0) and _wait(lambda: backend.is_faulted)
+        assert failed.wait(1.0) and _wait(lambda: backend.send_failures == 0)
+        assert not backend.is_faulted
         clock.advance(0.6)
+        assert _wait(lambda: backend.is_faulted) and "timeout" in (backend.fault_reason or "")
         transport.clear()
         assert _wait(lambda: len(transport.snapshot()) >= 3) and _only_neutral(transport)
+    finally:
+        freeze.set()
+        backend.close()
 
 
 def test_heartbeat_keeps_resending_active_command(default_config: AppConfig) -> None:

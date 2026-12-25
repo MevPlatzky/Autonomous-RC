@@ -127,7 +127,7 @@ Add `--show` for a live preview window or `--no-record` to print throughput/dete
 python scripts/run_web.py             # simulator and real car
 python scripts/run_web.py --dry-run   # real camera, but no drive command is ever sent
 ```
-Open the printed `PC` address, or the `Phone` address from a phone on the same Wi-Fi (allow Python through the Windows firewall if asked). No internet or extra packages are needed.
+Open the printed `PC` address, or the `Phone` address from a phone on the same Wi-Fi (allow Python through the Windows firewall if asked). No internet or extra packages are needed. The default config is `config.night.yaml`; the advanced panel in the cockpit can switch it while the car is stopped, and shows failed Wi-Fi sends.
 - **Config:** `config.night.yaml` if it exists, otherwise `config.tuned.yaml`; override with `--config`.
 - **Keys:** `SPACE` start/pause, `X` ESTOP, `+`/`-` speed cap. Leaving the cockpit stops the car.
 - **Safety:** the session always opens PAUSED. A real car also pauses when the controlling browser is silent for 2 seconds or the lane is lost.

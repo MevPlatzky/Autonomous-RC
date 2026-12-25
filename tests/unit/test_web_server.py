@@ -247,6 +247,38 @@ def test_control_loop_crash_stops_the_car(serve: Callable[..., Api]) -> None:
     assert api.post("/api/session", REAL)[0] == 201  # a retry replaces the crashed session
 
 
+def test_single_send_error_keeps_the_race_running_and_is_counted(serve: Callable[..., Api]) -> None:
+    api, car = _open_real(serve)
+    deliver, failed = car.transport.send, threading.Event()
+
+    def flaky(payload: bytes, address: tuple[str, int]) -> None:
+        if not failed.is_set():
+            failed.set()
+            raise OSError("one bad packet")
+        deliver(payload, address)
+
+    with Heart(api):
+        api.action("start")
+        api.wait(lambda s: s["speed"] > 0)
+        car.transport.send = flaky  # type: ignore[method-assign]
+        state = api.wait(lambda s: s["adv"]["send_failures"] == [0, 1])
+        assert state["state"] == "RUNNING"
+
+
+def test_config_is_chosen_per_session_from_a_fixed_list(serve: Callable[..., Api]) -> None:
+    api = serve(real_backend_factory=FakeCar())
+    info = api.get("/api/info")[1]
+    assert info["config"] == "config.tuned.yaml"
+    assert {c["name"]: c["experimental"] for c in info["configs"]} == {
+        "config.night.yaml": False, "config.night_fast.yaml": True, "config.tuned.yaml": False,
+    }
+    for bad in ("../config.night.yaml", "C:/x.yaml", "config.yaml", 7, ["config.night.yaml"]):
+        assert api.post("/api/session", {**REAL, "config": bad}) == (400, {"ok": False, "error": "bad_config"})
+    assert api.post("/api/session", {**REAL, "config": "config.night.yaml"})[0] == 201
+    assert api.state()["adv"]["config"] == "config.night.yaml"
+    assert api.post("/api/session", {**REAL, "config": "config.tuned.yaml"})[0] == 409  # never under a live session
+
+
 def _net_down(payload: bytes, address: tuple[str, int]) -> None:
     raise OSError(10051, "network unreachable")
 

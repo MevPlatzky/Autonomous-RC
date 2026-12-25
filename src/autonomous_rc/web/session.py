@@ -37,6 +37,8 @@ REAL_DEADMAN_S = 2.0
 SIM_DEADMAN_S = 10.0  # no safety role: only stops a forgotten simulation from burning CPU
 RECORD_TAIL_S = 1.5  # keep filming briefly after a stop, to see why the lane was lost
 PROFILES = ("white_board_black_dash", "pink_board_black_dash")
+# Offered in the UI. True marks a config that is faster in simulation but leaves the lane more often.
+CONFIG_CHOICES = {"config.night.yaml": False, "config.night_fast.yaml": True, "config.tuned.yaml": False}
 ACTIONS = ("start", "pause", "rearm", "faster", "slower", "lap", "new_race")
 _KEY = {"rearm": ord("e"), "faster": ord("+"), "slower": ord("-")}
 
@@ -530,6 +532,8 @@ class DriveSession:
             "record_dropped": self.publisher.dropped,
             "record_error": self.publisher.recording_error,
         }
+        if hasattr(backend, "send_failures_total"):
+            adv["send_failures"] = [backend.send_failures, backend.send_failures_total]
         if backend is not None and self._phase == "open":
             age = backend.frame_age_ms()
             adv["frame_age_ms"] = round(min(age, 99999.0), 0)
@@ -611,6 +615,22 @@ class SessionManager:
     def config_path(self) -> Path:
         return self._config_path or default_config_path()
 
+    def configs(self) -> list[dict[str, Any]]:
+        """Configs a browser may choose from: the default one, then the known files that exist."""
+        default = self.config_path.name
+        names = [n for n in CONFIG_CHOICES if n == default or (REPO_ROOT / n).is_file()]
+        if default not in names:  # started with --config some_other.yaml
+            names.insert(0, default)
+        return [{"name": n, "experimental": CONFIG_CHOICES.get(n, False)} for n in names]
+
+    def _resolve_config(self, name: Any) -> Path:
+        """Map a browser-supplied name to a file. Only listed names are accepted, never a path."""
+        if name is None or name == self.config_path.name:
+            return self.config_path
+        if name not in [c["name"] for c in self.configs()]:
+            raise SessionError("bad_config", 400)
+        return REPO_ROOT / str(name)
+
     @property
     def current(self) -> DriveSession | None:
         return self._current
@@ -637,8 +657,9 @@ class SessionManager:
 
     def create(self, body: dict[str, Any], client: str) -> DriveSession:
         options = self._parse(body)
+        config_path = self._resolve_config(body.get("config"))
         try:
-            cfg = load_config(self.config_path)
+            cfg = load_config(config_path)
         except (OSError, ValueError) as exc:
             raise SessionError(f"config: {exc}", 500) from exc
         with self._lock:
@@ -657,7 +678,7 @@ class SessionManager:
                 lambda: self._build_live(options, cfg),
                 owner=client,
                 runs_dir=self.runs_dir,
-                config_name=self.config_path.name,
+                config_name=config_path.name,
                 dry_run=self.dry_run and options.mode == "real",
             )
             self._current = session

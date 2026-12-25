@@ -23,6 +23,10 @@ from autonomous_rc.hardware.rtsp_reader import LatestFrameGrabber
 
 LOG = logging.getLogger(__name__)
 SEND_ERROR_LOG_INTERVAL_S = 2.0
+# One lost packet is harmless: the heartbeat replaces it within 50 ms. The link counts as dead after
+# this many failed sends in a row, or this long without a successful one, whichever comes first.
+MAX_CONSECUTIVE_SEND_FAILURES = 4
+MAX_SEND_SILENCE_S = 0.3
 
 
 class _BackendState(str, Enum):
@@ -87,6 +91,9 @@ class PhysicalCarBackend(CarBackend):
         # Lock order: _send_lock, then _lock.
         self._send_lock = threading.Lock()
         self._link_ok = True
+        self._send_failures = 0  # in a row; any successful send resets it
+        self._send_failures_total = 0
+        self._last_send_ok = clock()
         self._released = False
         self._last_error_log = float("-inf")
         self._stop_event = threading.Event()
@@ -122,6 +129,18 @@ class PhysicalCarBackend(CarBackend):
             return self._link_ok and not self._released
 
     @property
+    def send_failures(self) -> int:
+        """Failed sends in a row, up to now."""
+        with self._lock:
+            return self._send_failures
+
+    @property
+    def send_failures_total(self) -> int:
+        """All failed sends since this backend was created."""
+        with self._lock:
+            return self._send_failures_total
+
+    @property
     def last_command(self) -> ControlCommand:
         with self._lock:
             return self._desired_command
@@ -145,6 +164,8 @@ class PhysicalCarBackend(CarBackend):
         with self._lock:
             self._state = _BackendState.OPEN_ARMED
             self._fault_reason = None
+            self._send_failures = 0
+            self._last_send_ok = self._clock()
             self._desired_command = ControlCommand.stop()
             self._desired_raw = neutral
 
@@ -202,20 +223,32 @@ class PhysicalCarBackend(CarBackend):
             self._transmit(raw)
 
     def _transmit(self, raw: RawDriveCommand) -> bool:
-        """Send one packet with _send_lock held. A network error becomes a FAULT, never an exception."""
+        """Send one packet with _send_lock held. A network error never raises.
+
+        Isolated errors are only counted; a run of them (see the limits above) latches a FAULT.
+        """
         try:
             self._udp.send_raw(raw.steering, raw.throttle)
         except OSError as exc:
             with self._lock:
                 self._link_ok = False
+                self._send_failures += 1
+                self._send_failures_total += 1
+                failures = self._send_failures
+                silence_s = self._clock() - self._last_send_ok
             now = time.monotonic()
             if now - self._last_error_log >= SEND_ERROR_LOG_INTERVAL_S:
                 self._last_error_log = now
                 LOG.warning("command packet was not sent: %s", exc)
-            self._enter_fault(f"command link failed: {exc}")
+            if failures >= MAX_CONSECUTIVE_SEND_FAILURES or silence_s >= MAX_SEND_SILENCE_S:
+                self._enter_fault(
+                    f"command link failed ({failures} in a row, {silence_s:.2f} s without a sent packet): {exc}"
+                )
             return False
         with self._lock:
             self._link_ok = True
+            self._send_failures = 0
+            self._last_send_ok = self._clock()
         return True
 
     def _send_neutral(self) -> bool:
@@ -262,7 +295,7 @@ class PhysicalCarBackend(CarBackend):
     def send_command(self, command: ControlCommand) -> None:
         """Clamp and transmit a canonical ControlCommand if OPEN_ARMED.
 
-        A send failure does not raise: it latches a fault (see is_faulted / fault_reason).
+        A send failure does not raise: repeated ones latch a fault (see is_faulted / fault_reason).
         """
         safe = command.clamped()
         raw = RawDriveCommand(

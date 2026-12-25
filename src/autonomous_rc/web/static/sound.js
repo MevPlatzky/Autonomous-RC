@@ -60,7 +60,8 @@ const Sound = (() => {
       o.connect(g); g.connect(lp); o.start(t); o.stop(t + 1.25);
     }
   }
-  function lap() { unlock(); if (ready()) { const t = ctx.currentTime; tone(988, t, 0.1, 0.4, "triangle"); tone(1480, t + 0.08, 0.26, 0.45, "triangle"); } }
+  function lap(delay = 0) { unlock(); if (ready()) { const t = ctx.currentTime + delay; tone(988, t, 0.1, 0.4, "triangle"); tone(1480, t + 0.08, 0.26, 0.45, "triangle"); } }
+  function test() { launch(); lap(1.35); } // engine, then the lap chime; both are cancelled by silence()
   function estop() { unlock(); silence(); if (ready()) { const t = ctx.currentTime; tone(440, t, 0.22, 0.3); tone(294, t + 0.17, 0.4, 0.3); } }
   function lost() { unlock(); if (ready()) { const t = ctx.currentTime; tone(587, t, 0.14, 0.2); tone(494, t + 0.13, 0.24, 0.2); } }
   function setMuted(value) {
@@ -70,5 +71,5 @@ const Sound = (() => {
     if (master) master.gain.value = value ? 0 : 0.5;
   }
   for (const ev of ["pointerdown", "keydown"]) document.addEventListener(ev, unlock, { capture: true, passive: true });
-  return { launch, lap, estop, lost, silence, setMuted, get muted() { return muted; }, get voices() { return live.length; } };
+  return { launch, lap, test, estop, lost, silence, setMuted, get muted() { return muted; }, get voices() { return live.length; } };
 })();
