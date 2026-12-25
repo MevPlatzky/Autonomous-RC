@@ -12,7 +12,6 @@ const TRACKS = {
   pink_70x100: ["לוח ורוד", "70×100 ס״מ"], white_70x100_a: ["לוח לבן א׳", "70×100 ס״מ"],
   white_70x100_b: ["לוח לבן ב׳", "70×100 ס״מ"], white_45x130: ["לוח לבן ארוך", "45×130 ס״מ"],
 };
-const PROFILE_NAMES = { white_board_black_dash: "לוח לבן", pink_board_black_dash: "לוח ורוד" };
 const STATUS = {
   connecting: "מתחבר", ready: "מוכן", tracking: "עוקב", holding: "מחזיק פנייה", lost: "אבד קו",
   estop: "עצירת חירום", disconnected: "מנותק",
@@ -26,6 +25,11 @@ const ERRORS = {
   stale_start: "לחיצת START התיישנה, כי בינתיים נשלחה עצירה. לחצו שוב.", shutting_down: "התוכנה נסגרת.",
   car_is_driving: "אי אפשר לנגן הקלטות בזמן שהרכב האמיתי נוסע.", lap_unavailable: "אפשר לסמן הקפה רק בזמן נסיעה.",
   bad_config: "הקונפיג הזה לא נמצא במחשב.",
+  bad_extension: "סוג הקובץ לא נתמך. אפשר MP4, MOV, M4V, AVI, MKV או WebM.", empty_file: "הקובץ ריק.",
+  file_too_large: "הקובץ גדול מדי. אפשר עד 1GB.", no_run: "ההקלטה לא נמצאה.",
+  overhead_exists: "לנסיעה הזאת כבר יש צילום מלמעלה, והוא לא נדרס.", upload_busy: "סרטון אחר עולה עכשיו. נסו שוב כשיסתיים.",
+  upload_truncated: "ההעלאה נקטעה באמצע. נסו שוב.", unreadable_video: "אי אפשר לפתוח את הקובץ כסרטון. הוא לא נשמר.",
+  disk_full: "אין מספיק מקום פנוי בדיסק של המחשב.", upload_failed: "שמירת הסרטון במחשב נכשלה.",
 };
 
 async function api(path, body, extra = {}) {
@@ -101,15 +105,18 @@ async function showSetup() {
 function syncSetup(modeChanged) {
   const real = form.mode.value === "real";
   $("trackSet").hidden = $("dirSet").hidden = real;
-  $("profileSet").hidden = $("resumeRow").hidden = $("realWarn").hidden = !real;
-  if (modeChanged) $("cap").value = real ? 35 : 100;
+  $("resumeRow").hidden = $("realWarn").hidden = !real;
+  if (modeChanged) $("cap").value = real && info ? realCap(chosenConfig()) : real ? 35 : 100;
   $("capOut").textContent = `${$("cap").value}%`;
-  $("capHint").textContent = real ? "מתחילים לאט. אפשר להעלות ולהוריד גם בזמן הנסיעה." : "אפשר להעלות ולהוריד גם בזמן הנסיעה.";
+  $("capHint").textContent = real ? (+$("cap").value < 60 ? "מתחת ל-60% הרכב עלול להיתקע בפניות." : "אפשר להעלות ולהוריד גם בזמן הנסיעה.") : "אפשר להעלות ולהוריד גם בזמן הנסיעה.";
 }
 form.addEventListener("change", e => syncSetup(e.target.name === "mode"));
 $("cap").addEventListener("input", () => syncSetup(false));
 
 // The choice lasts as long as this browser tab. Without one, the server default is used.
+// The live config is slow by itself and needs extra throttle in turns, which a low cap would cut off.
+// The older configs drive the straights at full throttle, so on a real car they start capped.
+const realCap = config => config.startsWith("config.live") ? 100 : 35;
 function chosenConfig() {
   const saved = store.get("rc-config");
   return info.configs.some(c => c.name === saved) ? saved : info.config;
@@ -132,7 +139,7 @@ form.addEventListener("submit", async e => {
   try {
     await getInfo();
     await openSession({
-      config: chosenConfig(), mode: f.get("mode"), track: f.get("track"), direction: f.get("direction"), profile: f.get("profile"),
+      config: chosenConfig(), mode: f.get("mode"), track: f.get("track"), direction: f.get("direction"),
       speed_cap: +$("cap").value, auto_stop: $("autoStop").checked, record: $("record").checked, pause_on_lost: !$("autoResume").checked,
     });
   } catch (err) {
@@ -246,7 +253,7 @@ function render(s) {
   $("status").dataset.s = s.status;
   text("statusText", (s.reconnecting ? "מתחבר מחדש…" : STATUS[s.status] || s.status) + (s.adv.record_error ? ", ההקלטה נכשלה" : ""));
   $("dryChip").hidden = !s.dry_run;
-  text("trackChip", real ? `רכב אמיתי, ${PROFILE_NAMES[s.profile] || ""}` : `${(TRACKS[s.track] || [s.track]).join(" ")}, ${s.direction.toUpperCase()}`);
+  text("trackChip", real ? "רכב אמיתי" : `${(TRACKS[s.track] || [s.track]).join(" ")}, ${s.direction.toUpperCase()}`);
   $("recChip").hidden = !s.recording;
   $("link").className = `chip link ${s.phase === "open" && s.state !== "FAULT" ? "ok" : "bad"}`;
   text("fps", `${Math.round(s.fps)} FPS`);
@@ -379,15 +386,23 @@ $("cfgSel").addEventListener("change", async () => {
   store.set("rc-config", name);
   const ok = await reopen({
     ...JSON.parse(store.get("rc-options") || "{}"), config: name, mode: s.mode, track: s.track, direction: s.direction,
-    profile: s.profile, speed_cap: s.cap, auto_stop: s.race.auto_stop,
+    speed_cap: s.mode === "real" ? realCap(name) : s.cap, auto_stop: s.race.auto_stop,
   });
   if (!ok) store.set("rc-config", before || "");
 });
-const ADV = [["config", "config"], ["send failures in a row / total", "send_failures"], ["profile", "profile"], ["PID", null], ["lane", "lane"], ["confidence", "confidence"], ["lateral error", "lateral_error"],
+const ADV = [["config", "config"], ["send failures in a row / total", "send_failures"], ["PID", null], ["lane", "lane"], ["confidence", "confidence"], ["lateral error", "lateral_error"],
   ["curvature", "curvature"], ["preview turn", "preview_turn"], ["edge bias", "edge_bias"], ["detect+PID+send ms", "detect_ms"], ["frame age ms", "frame_age_ms"],
   ["bytes steer/throttle", "bytes"], ["battery (estimate)", "battery"], ["rec. frames dropped", "record_dropped"], ["rec. error", "record_error"], ["message", "message"]];
+/* Read-only: the car decides by itself what it is driving on. */
+function showSurface(f) {
+  const known = !!f && f.road_is_dark !== null;
+  text("surfaceText", !known ? "עוד לא זוהה" : f.road_is_dark ? "משטח כהה, סימון בהיר" : "לוח בהיר, סימון כהה");
+  $("surface").title = f ? `ביטחון ${Math.round(f.confidence * 100)}%` : "";
+  $("surfaceSw").style.background = f && f.road_rgb ? `rgb(${f.road_rgb.join(",")})` : "transparent";
+}
 function advanced(s) {
   syncConfig(s);
+  showSurface(s.adv.surface);
   const a = s.adv, rows = ADV.map(([label, key]) => [label, key ? a[key] : [a.kp, a.ki, a.kd].join(" / ")]);
   rows.push(["wheel raw", s.wheel], ["off track", s.race.off_track], ["shortcuts", s.race.shortcuts], ["error", s.error]);
   $("advList").replaceChildren(...rows.filter(r => r[1] !== undefined && r[1] !== null && r[1] !== "")
@@ -457,7 +472,7 @@ async function showRuns() {
       const img = el("img", { alt: "", loading: "lazy", src: `/api/runs/${encodeURIComponent(r.name)}/thumb` });
       img.addEventListener("error", () => { img.removeAttribute("src"); }, { once: true });
       const facts = [r.kind === "sim" ? KIND.sim : null, r.duration_s ? (r.duration_s < 60 ? `${Math.max(1, Math.round(r.duration_s))} שניות` : `${mmss(r.duration_s)} דקות`) : null,
-        r.laps !== null ? (r.laps === 1 ? "הקפה אחת" : `${r.laps} הקפות`) : null].filter(Boolean).join(", ");
+        r.laps !== null ? (r.laps === 1 ? "הקפה אחת" : `${r.laps} הקפות`) : null, r.views.includes("overhead") ? "צילום מלמעלה" : null].filter(Boolean).join(", ");
       return el("li", {}, el("a", { href: `#run/${encodeURIComponent(r.name)}` }, img, el("h3", { textContent: runTitle(r) }),
         el("p", { textContent: runDate(r) }), el("p", { textContent: facts })));
     }));
@@ -466,15 +481,16 @@ async function showRuns() {
 
 /* ---------------------------------------------------------------- replay */
 const Player = (() => {
-  const canvas = $("screen"), g = canvas.getContext("2d");
+  const screens = [$("screen"), $("screen2")];
   let name = "", duration = 0, now = 0, playing = false, abort = null, data = null, charts = [], seekTimer = 0;
-  const rview = () => document.querySelector("input[name=rview]:checked").value;
+  let paired = false, offset = 0, nudge = 0, syncNote = "", upload = null;
+  const rview = () => document.querySelector("input[name=rview]:checked")?.value || "overhead"; // a film without any recording
 
   async function stream(from, still) {
     if (abort) abort.abort();
     const mine = abort = new AbortController();
     try {
-      const res = await fetch(`/api/runs/${encodeURIComponent(name)}/play?view=${rview()}&t=${from.toFixed(2)}${still ? "&still=1" : ""}`, { signal: mine.signal });
+      const res = await fetch(`/api/runs/${encodeURIComponent(name)}/play?view=${rview()}&t=${from.toFixed(2)}${still ? "&still=1" : ""}${paired ? `&overhead=${(offset + nudge).toFixed(2)}` : ""}`, { signal: mine.signal });
       if (!res.ok) throw Object.assign(new Error("video"), { code: (await res.json()).error });
       const reader = res.body.getReader();
       let buf = new Uint8Array(0), shown = 0;
@@ -483,15 +499,16 @@ const Player = (() => {
         if (done) break;
         const joined = new Uint8Array(buf.length + value.length);
         joined.set(buf); joined.set(value, buf.length); buf = joined;
-        while (buf.length >= 8) { // header: JPEG length, time in seconds
-          const head = new DataView(buf.buffer, buf.byteOffset), size = head.getUint32(0), t = head.getFloat32(4);
-          if (buf.length < 8 + size) break;
-          const image = await createImageBitmap(new Blob([buf.slice(8, 8 + size)], { type: "image/jpeg" }));
-          buf = buf.slice(8 + size);
+        while (buf.length >= 9) { // header: which picture, JPEG length, time in seconds
+          const head = new DataView(buf.buffer, buf.byteOffset), which = head.getUint8(0), size = head.getUint32(1), t = head.getFloat32(5);
+          if (buf.length < 9 + size) break;
+          const image = await createImageBitmap(new Blob([buf.slice(9, 9 + size)], { type: "image/jpeg" }));
+          buf = buf.slice(9 + size);
           if (mine !== abort) return;
+          const canvas = screens[which];
           if (canvas.width !== image.width || canvas.height !== image.height) { canvas.width = image.width; canvas.height = image.height; }
-          g.drawImage(image, 0, 0); image.close(); shown++;
-          setTime(t);
+          canvas.getContext("2d").drawImage(image, 0, 0); image.close();
+          if (which === 0) { shown++; setTime(t); }
         }
       }
       if (mine === abort && !still) { setPlaying(false); if (shown) setTime(duration); }
@@ -514,18 +531,81 @@ const Player = (() => {
     if (playing) { setPlaying(false); if (abort) abort.abort(); return; }
     setPlaying(true); stream(now >= duration - 0.3 ? 0 : now, false);
   }
-  function stop() { setPlaying(false); clearTimeout(seekTimer); if (abort) abort.abort(); abort = null; }
+  function stop() {
+    setPlaying(false); clearTimeout(seekTimer); if (abort) abort.abort(); abort = null;
+    if (upload) upload.abort();
+  }
+
+  /* Overhead film: the server guesses the offset, the user may correct it (remembered per run). */
+  const nudgeKey = () => `rc-sync:${name}`;
+  function showSync() { const v = offset + nudge; text("syncNow", `${v < 0 ? "-" : "+"}${Math.abs(v).toFixed(1)} s`); text("syncNote", syncNote); }
+  async function loadSync() {
+    const mine = name;
+    offset = 0; syncNote = "מחשב סנכרון…";
+    try { nudge = +localStorage.getItem(nudgeKey()) || 0; } catch { nudge = 0; }
+    showSync();
+    let found = null;
+    try { found = await api(`/api/runs/${encodeURIComponent(mine)}/sync`); } catch { /* stays at 0 */ }
+    if (mine !== name || !paired) return;
+    offset = found ? found.offset : 0;
+    syncNote = found && found.estimated ? "" : "לא זוהה אוטומטית. כוונו ידנית.";
+    showSync();
+    if (route === "run" && offset) stream(now, !playing);
+  }
+  function shift(by) {
+    nudge = Math.round((nudge + by) * 10) / 10;
+    try { localStorage.setItem(nudgeKey(), nudge); } catch { /* private mode */ }
+    showSync(); clearTimeout(seekTimer); seekTimer = setTimeout(() => stream(now, !playing), 90);
+  }
+
+  const TYPES = { "video/mp4": "mp4", "video/quicktime": "mov", "video/x-m4v": "m4v", "video/webm": "webm", "video/x-matroska": "mkv" };
+  function attach(file) {
+    const mine = name, dot = file.name.lastIndexOf("."), ext = dot > 0 ? file.name.slice(dot + 1).toLowerCase() : TYPES[file.type] || "";
+    const fail = code => text("attachMsg", explain({ code }));
+    if (!["mp4", "mov", "m4v", "avi", "mkv", "webm"].includes(ext)) return fail("bad_extension");
+    if (!file.size || file.size > 1024 ** 3) return fail(file.size ? "file_too_large" : "empty_file");
+    const xhr = upload = new XMLHttpRequest(), bar = $("attachProgress"); // fetch() cannot report upload progress
+    const finish = () => { if (upload === xhr) upload = null; bar.hidden = true; $("attachBtn").disabled = false; };
+    xhr.open("POST", `/api/runs/${encodeURIComponent(mine)}/overhead?ext=${ext}`);
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-RC-Client", CLIENT);
+    xhr.upload.onprogress = e => {
+      bar.value = e.loaded / e.total;
+      text("attachMsg", e.loaded < e.total ? `${Math.floor(e.loaded / e.total * 100)}%. נשארים בעמוד עד הסיום.` : "בודק את הסרטון…");
+    };
+    xhr.onload = () => {
+      finish();
+      if (xhr.status === 201) { if (mine === name && route === "run") open(mine); return; }
+      let code = "upload_failed";
+      try { code = JSON.parse(xhr.responseText).error; } catch { /* not ours */ }
+      fail(code);
+    };
+    xhr.onerror = () => { finish(); text("attachMsg", "ההעלאה נקטעה. ודאו שהרכב לא נוסע ושיש חיבור למחשב, ונסו שוב."); };
+    xhr.onabort = () => { finish(); text("attachMsg", ""); };
+    bar.value = 0; bar.hidden = false; $("attachBtn").disabled = true; text("attachMsg", "מתחיל להעלות…");
+    xhr.send(file);
+  }
 
   async function open(runName) {
     stop(); name = runName; charts = []; data = null; duration = 0;
     $("charts").replaceChildren(); $("runFacts").replaceChildren(); $("playMsg").hidden = true;
-    g.clearRect(0, 0, canvas.width, canvas.height);
+    paired = false; $("screen2").hidden = $("syncBar").hidden = $("attachBar").hidden = true;
+    text("attachMsg", ""); $("attachFile").value = "";
+    document.querySelector(".replay").classList.remove("pair");
+    for (const c of screens) c.getContext("2d").clearRect(0, 0, c.width, c.height);
     let run;
     try { ({ run, telemetry: data } = await api(`/api/runs/${encodeURIComponent(name)}/telemetry`)); } catch {
-      text("runTitle", "ההקלטה לא נמצאה"); return;
+      if (name === runName) text("runTitle", "ההקלטה לא נמצאה");
+      return;
     }
+    if (name !== runName) return; // another run was opened meanwhile
     text("runTitle", runTitle(run));
     for (const input of document.querySelectorAll("input[name=rview]")) { input.disabled = !run.views.includes(input.value); input.checked = run.views[0] === input.value; }
+    const film = run.views.includes("overhead");
+    paired = film && run.views.length > 1;
+    $("screen2").hidden = $("syncBar").hidden = !paired; $("attachBar").hidden = film;
+    $("viewSeg").hidden = run.views.length === 1 && film;
+    document.querySelector(".replay").classList.toggle("pair", paired);
     duration = run.duration_s || 0;
     $("seek").max = duration || 1;
     const facts = [["תאריך", runDate(run)], ["סוג", KIND[run.kind]], ["משך", duration ? mmss(duration) : "לא ידוע"],
@@ -535,7 +615,9 @@ const Player = (() => {
     $("runFacts").replaceChildren(...facts.flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })]));
     $("tableBox").hidden = !run.has_telemetry;
     if (run.has_telemetry) { draw(); table(); } else $("charts").append(el("p", { className: "empty", textContent: "אין נתוני מהירות והיגוי להקלטה הזאת." }));
-    setTime(0); stream(0, true);
+    setTime(0);
+    if (paired) loadSync(); // first: it forgets the offset of the previous run
+    stream(0, true);
   }
   function draw() {
     if (!data || !data.t.length) return;
@@ -577,6 +659,10 @@ const Player = (() => {
   }
   $("playBtn").addEventListener("click", e => { e.currentTarget.blur(); toggle(); });
   $("seek").addEventListener("input", () => seek(+$("seek").value));
+  onClick("syncLess", () => shift(-0.2));
+  onClick("syncMore", () => shift(0.2));
+  onClick("attachBtn", () => $("attachFile").click());
+  $("attachFile").addEventListener("change", () => { const file = $("attachFile").files[0]; if (file && !upload) attach(file); $("attachFile").value = ""; });
   $("viewSeg").addEventListener("change", () => stream(now, !playing));
   let resizeTimer = 0;
   window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (route === "run") draw(); }, 150); });

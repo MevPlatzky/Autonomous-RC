@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+import csv
 from dataclasses import replace
 import http.client
 import json
@@ -14,13 +15,17 @@ import threading
 import time
 from typing import Any
 
+import cv2
+import numpy as np
 import pytest
 
 from autonomous_rc.backends.physical import PhysicalCarBackend
 from autonomous_rc.config import AppConfig
 from autonomous_rc.hardware.protocol import UdpCommandClient
 from autonomous_rc.hardware.rtsp_reader import LatestFrameGrabber
-from autonomous_rc.web import gallery as web_gallery, session as web_session
+from autonomous_rc.perception.types import SurfaceInfo
+from autonomous_rc.recording.race_recorder import CSV_HEADER
+from autonomous_rc.web import gallery as web_gallery, publisher as web_publisher, session as web_session, sync as web_sync
 from autonomous_rc.web.server import WebServer, host_allowed
 from autonomous_rc.web.session import SessionManager, default_config_path, load_run_live
 from conftest import FakeVideoCapture, MockUdpTransport, make_synthetic_mp4, make_white_board_frame
@@ -118,7 +123,7 @@ class FakeCar:
         return any(throttle > 128 for _, throttle in self.packets())
 
 
-REAL = {"mode": "real", "profile": "white_board_black_dash", "speed_cap": 50, "record": False}
+REAL = {"mode": "real", "speed_cap": 50, "record": False}
 
 
 def _open_real(serve: Callable[..., Api]) -> tuple[Api, FakeCar]:
@@ -180,7 +185,8 @@ def test_estop_works_from_any_state_and_needs_rearm_then_start(serve: Callable[.
         car.transport.clear()
         api.wait(lambda s: s["state"] == "ESTOP")
         status, body = api.action("start")
-        assert status == 409 and body["error"] in ("estop", "rearm_first")  # before / after the loop confirms
+        # Refused before / while / after the loop confirms the stop (the epoch we quote may already be old).
+        assert status == 409 and body["error"] in ("estop", "stale_start", "rearm_first")
         api.wait(lambda s: s["reason"] == "estop")
         time.sleep(0.3)
         assert set(car.packets()) == {NEUTRAL}
@@ -269,7 +275,10 @@ def test_config_is_chosen_per_session_from_a_fixed_list(serve: Callable[..., Api
     api = serve(real_backend_factory=FakeCar())
     info = api.get("/api/info")[1]
     assert info["config"] == "config.tuned.yaml"
-    assert {c["name"]: c["experimental"] for c in info["configs"]} == {
+    listed = {c["name"]: c["experimental"] for c in info["configs"]}
+    if listed.pop("config.live_v1.yaml", None) is not None:  # optional file, but always offered first
+        assert info["configs"][0] == {"name": "config.live_v1.yaml", "experimental": False}
+    assert listed == {
         "config.night.yaml": False, "config.night_fast.yaml": True, "config.tuned.yaml": False,
     }
     for bad in ("../config.night.yaml", "C:/x.yaml", "config.yaml", 7, ["config.night.yaml"]):
@@ -544,7 +553,6 @@ def test_cross_origin_and_header_less_posts_are_refused(serve: Callable[..., Api
         {"mode": "sim", "track": "white_45x130", "direction": "up"},
         {"mode": "real", "speed_cap": 400},
         {"mode": "real", "speed_cap": "fast"},
-        {"mode": "real", "profile": "neon"},
     ],
 )
 def test_bad_session_options_are_rejected(serve: Callable[..., Api], body: dict[str, Any]) -> None:
@@ -612,13 +620,13 @@ def test_gallery_lists_plays_and_survives_corrupt_files(serve: Callable[..., Api
     assert status == 200
     times, offset = [], 0
     while offset < len(body):
-        size, t = struct.unpack_from(">If", body, offset)
-        assert body[offset + 8 : offset + 10] == b"\xff\xd8"
+        picture, size, t = struct.unpack_from(">BIf", body, offset)
+        assert picture == 0 and body[offset + 9 : offset + 11] == b"\xff\xd8"
         times.append(t)
-        offset += 8 + size
+        offset += 9 + size
     assert times[0] == 0.0 and times == sorted(times) and len(times) >= 5
     _, still = api.raw("GET", f"/api/runs/{good.name}/play?view=overlay&t=0.2&still=1")
-    assert struct.unpack_from(">If", still)[1] == pytest.approx(0.2, abs=0.041)
+    assert struct.unpack_from(">BIf", still)[2] == pytest.approx(0.2, abs=0.041)
 
     assert api.raw("GET", f"/api/runs/{good.name}/thumb")[0] == 200
     assert api.raw("GET", f"/api/runs/{bad.name}/thumb")[0] == 404
@@ -626,7 +634,379 @@ def test_gallery_lists_plays_and_survives_corrupt_files(serve: Callable[..., Api
     assert api.raw("GET", f"/api/runs/{good.name}/play?t=abc")[0] == 400
 
 
-def test_default_config_prefers_night_then_tuned(tmp_path: Path) -> None:
+def test_default_config_prefers_live_then_night_then_tuned(tmp_path: Path) -> None:
     assert default_config_path(tmp_path).name == "config.tuned.yaml"
-    (tmp_path / "config.night.yaml").write_text("")
-    assert default_config_path(tmp_path).name == "config.night.yaml"
+    for name in ("config.tuned.yaml", "config.night.yaml", "config.live_v1.yaml"):
+        (tmp_path / name).write_text("")
+        assert default_config_path(tmp_path).name == name
+
+
+# --------------------------------------------------------------------- surface, diagnostics, stop reasons
+def test_surface_is_detected_by_the_car_and_an_old_profile_choice_is_ignored(serve: Callable[..., Api]) -> None:
+    api = serve(real_backend_factory=FakeCar())
+    assert api.post("/api/session", {**REAL, "profile": "neon"})[0] == 201
+    state = api.wait(lambda s: s["phase"] == "open" and s["adv"]["surface"]["road_is_dark"] is not None)
+    surface = state["adv"]["surface"]
+    assert surface["auto"] is True and surface["road_is_dark"] is False
+    assert len(surface["road_rgb"]) == 3 and min(surface["road_rgb"]) > 150  # the white board
+    assert 0.0 <= surface["confidence"] <= 1.0
+    assert "profile" not in state and "profile" not in state["adv"]
+
+
+def test_surface_colour_is_rgb_and_may_be_unknown() -> None:
+    known = web_session.surface_dict(SurfaceInfo(True, False, (175, 130, 195), 0.9))
+    assert known == {"auto": True, "road_is_dark": False, "road_rgb": [195, 130, 175], "confidence": 0.9}
+    unknown = web_session.surface_dict(SurfaceInfo(True, None, None, 0.0))
+    assert unknown is not None and unknown["road_rgb"] is None and unknown["road_is_dark"] is None
+
+
+def _recorded_run(api: Api, runs: Path) -> tuple[Path, dict[str, Any], list[dict[str, str]], list[dict[str, str]]]:
+    session = api.server.manager.current
+    assert session is not None
+    api.post("/api/session/close")
+    session.publisher.join(10.0)
+    (run,) = [p for p in runs.iterdir() if p.name.startswith("live_")]
+    with (run / "telemetry.csv").open(newline="") as a, (run / "diagnostics.csv").open(newline="") as b:
+        telemetry, diagnostics = csv.DictReader(a), csv.DictReader(b)
+        assert tuple(telemetry.fieldnames or ()) == CSV_HEADER == ("time", "frame", "wheel", "speed")
+        assert ",".join(diagnostics.fieldnames or ()) == (
+            "frame,wall_time,state,lane,confidence,lateral_error,edge_bias,preview_heading,"
+            "detect_ms,frame_age_ms,send_failures_total,fps"
+        )
+        return run, json.loads((run / "run_meta.json").read_text(encoding="utf-8")), list(telemetry), list(diagnostics)
+
+
+def test_recording_has_aligned_diagnostics_and_says_why_the_car_stopped(
+    serve: Callable[..., Api], tmp_path: Path
+) -> None:
+    car = FakeCar()
+    api = serve(real_backend_factory=car)
+    api.post("/api/session", {**REAL, "record": True})
+    api.wait(lambda s: s["phase"] == "open" and s["adv"]["surface"]["road_is_dark"] is not None)
+    with Heart(api):
+        api.action("start")
+        api.wait(lambda s: s["race"]["elapsed"] > 0.4)
+        api.action("pause")
+        time.sleep(0.3)  # some frames are recorded while paused
+        api.action("start")
+        api.wait(lambda s: s["speed"] > 0)
+        api.post("/api/estop")
+        api.wait(lambda s: s["reason"] == "estop")  # confirmed by the control thread
+        assert api.action("rearm")[0] == 200
+        assert api.action("start")[0] == 200
+        api.wait(lambda s: s["speed"] > 0)
+        car.transport.send = _net_down  # type: ignore[method-assign]
+        api.wait(lambda s: s["state"] == "FAULT")
+    session = api.server.manager.current
+    assert session is not None
+    _, meta, telemetry, rows = _recorded_run(api, tmp_path / "runs")
+    assert len(rows) > 5 and [r["frame"] for r in rows] == [r["frame"] for r in telemetry]
+    walls = [float(r["wall_time"]) for r in rows]
+    assert walls[0] == 0.0 and walls == sorted(walls)
+    assert {"RUNNING", "PAUSED"} <= {r["state"] for r in rows} and {r["lane"] for r in rows} <= {"TRACKING", "COASTING", "LOST"}
+    assert all(float(r["frame_age_ms"]) >= 0 and float(r["detect_ms"]) > 0 for r in rows)
+    assert rows[0]["send_failures_total"] == "0"
+    assert meta["profile"] == "auto" and meta["surface"]["road_is_dark"] is False
+    assert meta["record_dropped"] == session.publisher._offered - len(rows)
+    events = meta["stop_events"]
+    assert [e["state"] for e in events] == ["PAUSED", "ESTOP", "FAULT"]
+    assert [e["reason"] for e in events[:2]] == ["paused_by_user", "estop"]
+    assert events[2]["reason"].startswith("fault: ") and events[2]["reason"] != "fault: unknown"
+    assert 0.0 < events[0]["t"] <= events[1]["t"] <= events[2]["t"] <= float(telemetry[-1]["time"]) + 0.2
+
+
+@pytest.mark.parametrize("cause", ["deadman", "session_closed", "detector bug"])
+def test_other_stop_reasons_are_recorded(serve: Callable[..., Api], tmp_path: Path, cause: str) -> None:
+    api = serve(real_backend_factory=FakeCar())
+    api.post("/api/session", {**REAL, "record": True})
+    api.wait(lambda s: s["phase"] == "open" and s["fps"] > 0)
+    api.action("start")
+    api.wait(lambda s: s["race"]["elapsed"] > 0.2)
+    session = api.server.manager.current
+    assert session is not None
+    if cause == "deadman":
+        api.wait(lambda s: s["state"] == "PAUSED", timeout=5.0)
+    elif cause == "detector bug":
+
+        def boom(packet: Any) -> None:
+            raise RuntimeError(cause)
+
+        session._live.process = boom
+        api.wait(lambda s: s["phase"] == "error")
+    meta = _recorded_run(api, tmp_path / "runs")[1]
+    assert len(meta["stop_events"]) == 1 and cause in meta["stop_events"][0]["reason"]
+
+
+def test_diagnostics_stay_aligned_when_frames_are_dropped(
+    serve: Callable[..., Api], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(web_publisher, "MAX_QUEUED_RECORD_FRAMES", 3)
+    api = serve(real_backend_factory=FakeCar())
+    api.post("/api/session", {**REAL, "record": True})
+    api.wait(lambda s: s["phase"] == "open" and s["fps"] > 0)
+    session = api.server.manager.current
+    assert session is not None
+    session.publisher._cfg = replace(session._cfg, recorder=replace(session._cfg.recorder, queue_size=2))
+    render = session.publisher._render
+
+    def slow(frame: Any) -> Any:  # the publisher falls behind, then hands over a burst
+        if session.publisher._rec_idx % 4 == 0:
+            time.sleep(0.25)
+        return render(frame)
+
+    session.publisher._render = slow  # type: ignore[method-assign]
+    with Heart(api):
+        api.action("start")
+        api.wait(lambda s: s["adv"]["record_dropped"] >= 5)
+    _, meta, telemetry, rows = _recorded_run(api, tmp_path / "runs")
+    assert meta["record_dropped"] == session.publisher._offered - len(rows) >= 5
+    assert len(rows) >= 3 and [r["frame"] for r in rows] == [r["frame"] for r in telemetry]
+
+
+# --------------------------------------------------------------------- overhead films
+RUN = "live_20261225_023028"
+
+
+def _film(path: Path, start_s: float, *, above: bool, fps: float = 25.0, seconds: float = 4.0) -> Path:
+    """The car starts at start_s. Above: a shaking picture with one small moving spot; else a view from the car."""
+    rng = np.random.default_rng(3)
+    ground = cv2.resize(rng.integers(60, 200, (24, 40, 3), dtype=np.uint8), (400, 240), interpolation=cv2.INTER_NEAREST)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    out = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, (320, 180))
+    for i in range(round(seconds * fps)):
+        moved = max(0.0, i / fps - start_s)
+        dx, dy = (round(4 * np.sin(i / 7)), round(3 * np.sin(i / 5))) if above else (round(60 * moved) % 60, 0)
+        image = ground[20 + dy : 200 + dy, 15 + dx : 335 + dx].copy()
+        if above:
+            x, y = round(60 + 50 * moved) - dx, 90 - dy
+            cv2.rectangle(image, (x, y), (x + 20, y + 10), (0, 0, 0), -1)
+        out.write(image)
+    out.release()
+    return path
+
+
+def _upload(api: Api, body: bytes, run: str = RUN, ext: str = "mp4", **headers: str) -> tuple[int, Any]:
+    base = {"Content-Type": "application/octet-stream", "X-RC-Client": CLIENT}
+    status, data = api.raw("POST", f"/api/runs/{run}/overhead?ext={ext}", body, {**base, **headers})
+    return status, json.loads(data)
+
+
+def _files(folder: Path) -> set[str]:
+    return {p.name for p in folder.iterdir()}
+
+
+def test_overhead_upload_is_saved_listed_and_plays_beside_the_run(serve: Callable[..., Api], tmp_path: Path) -> None:
+    run = tmp_path / "runs" / RUN
+    _film(run / "original.mp4", 0.4, above=False)
+    shutil.copy(run / "original.mp4", run / "overlay.mp4")
+    film = _film(tmp_path / "phone.mp4", 1.6, above=True, seconds=5.0).read_bytes()
+    api = serve()
+    assert api.raw("GET", f"/api/runs/{RUN}/sync")[0] == 404
+    assert _upload(api, film, ext="MP4") == (201, {"ok": True, "file": "overhead.mp4"})
+    assert (run / "overhead.mp4").read_bytes() == film
+    assert _files(run) == {"original.mp4", "overlay.mp4", "overhead.mp4"}
+    assert api.get("/api/runs")[1]["runs"][0]["views"] == ["overlay", "original", "overhead"]
+    status, found = api.get(f"/api/runs/{RUN}/sync")
+    assert status == 200 and found["estimated"] and found["offset"] == pytest.approx(1.2, abs=0.21)
+
+    _, body = api.raw("GET", f"/api/runs/{RUN}/play?view=overlay&t=1&still=1&overhead=1.2")
+    picture, size, t = struct.unpack_from(">BIf", body)
+    assert picture == 0 and t == pytest.approx(1.0, abs=0.05)
+    assert struct.unpack_from(">BIf", body, 9 + size)[0] == 1
+    above = cv2.imdecode(np.frombuffer(body[2 * 9 + size :], np.uint8), cv2.IMREAD_GRAYSCALE)
+    column = int(np.argmin(above[60:120].mean(axis=0)))  # the spot left at 1.6 s and is watched at 2.2 s
+    assert 60 + 50 * 0.6 - 8 <= column <= 60 + 50 * 0.6 + 28
+    assert api.raw("GET", f"/api/runs/{RUN}/play?view=overhead&still=1")[0] == 200
+    assert api.raw("GET", f"/api/runs/{RUN}/play?overhead=x")[0] == 400
+
+
+def test_overhead_upload_never_replaces_a_film(serve: Callable[..., Api], tmp_path: Path) -> None:
+    run = tmp_path / "runs" / RUN
+    film = make_synthetic_mp4(run / "original.mp4").read_bytes()
+    (run / "Overhead.MOV").write_bytes(b"mine")
+    api = serve()
+    assert _upload(api, film) == (409, {"ok": False, "error": "overhead_exists"})
+    assert (run / "Overhead.MOV").read_bytes() == b"mine" and _files(run) == {"original.mp4", "Overhead.MOV"}
+    temp, target = run / "temp", run / "overhead.mp4"
+    (run / "Overhead.MOV").unlink()
+    temp.write_bytes(b"new")
+    target.write_bytes(b"old")  # appeared while the upload was running
+    with pytest.raises(web_gallery.UploadError):
+        web_gallery.Gallery._publish_file(temp, target)
+    assert target.read_bytes() == b"old"
+
+
+def test_bad_overhead_uploads_leave_nothing_behind(
+    serve: Callable[..., Api], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = tmp_path / "runs" / RUN
+    film = make_synthetic_mp4(run / "original.mp4").read_bytes()
+    api = serve()
+    for ext in ("exe", "", "mp4/../../x", "mp4%00", "../mp4"):
+        assert _upload(api, film, ext=ext)[1]["error"] == "bad_extension", ext
+    for name in ("..", "%2e%2e", "..%5c..%5creference", "C:", "nothing_here"):
+        assert _upload(api, film, run=name)[0] == 404, name
+    assert _upload(api, film, Origin="http://evil.example") == (403, {"ok": False, "error": "bad_origin"})
+    assert _upload(api, film, Host="evil.example")[0] == 403
+    assert _upload(api, film, **{"X-RC-Client": ""})[0] == 403
+    assert _upload(api, film, **{"Content-Type": "text/plain"})[0] == 403
+    assert _upload(api, b"not a video" * 999) == (415, {"ok": False, "error": "unreadable_video"})
+    assert _upload(api, b"")[1]["error"] == "empty_file"
+    head = f"POST /api/runs/{RUN}/overhead?ext=mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\nX-RC-Client: {CLIENT}\r\n"
+    head += "Content-Type: application/octet-stream\r\n"
+    for extra, code in (
+        ("", b"length_required"), ("Transfer-Encoding: chunked\r\n", b"length_required"),
+        ("Content-Length: -5\r\n", b"length_required"), (f"Content-Length: {2**31}\r\n", b"file_too_large"),
+        (f"Content-Length: {len(film) + 10}\r\n", b"upload_truncated"),
+    ):
+        with socket.create_connection(("127.0.0.1", api.port), timeout=10) as conn:
+            conn.sendall(f"{head}{extra}\r\n".encode() + (film if code == b"upload_truncated" else b""))
+            conn.shutdown(socket.SHUT_WR)
+            answer = b""
+            while part := conn.recv(4096):
+                answer += part
+        assert code in answer, extra
+    monkeypatch.setattr(web_gallery.shutil, "disk_usage", lambda _: type("Usage", (), {"free": 1000})())
+    assert _upload(api, film)[0] == 507
+    assert _files(run) == {"original.mp4"} and _files(tmp_path / "runs") == {RUN}
+
+
+def test_only_one_upload_at_a_time_and_a_lost_phone_frees_the_slot(serve: Callable[..., Api], tmp_path: Path) -> None:
+    run = tmp_path / "runs" / RUN
+    film = make_synthetic_mp4(run / "original.mp4").read_bytes()
+    api = serve()
+    conn = socket.create_connection(("127.0.0.1", api.port))
+    conn.sendall(
+        f"POST /api/runs/{RUN}/overhead?ext=mov HTTP/1.1\r\nHost: 127.0.0.1\r\nX-RC-Client: {CLIENT}\r\n"
+        f"Content-Type: application/octet-stream\r\nContent-Length: 999999\r\n\r\n".encode() + film[:500]
+    )
+    deadline = time.monotonic() + 5.0
+    while len(_files(run)) < 2 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert _upload(api, film) == (409, {"ok": False, "error": "upload_busy"})
+    conn.close()
+    while len(_files(run)) > 1 and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert _files(run) == {"original.mp4"}
+    assert _upload(api, film)[0] == 201
+
+
+def test_overhead_upload_is_refused_and_interrupted_by_a_driving_car(serve: Callable[..., Api], tmp_path: Path) -> None:
+    api, _ = _open_real(serve)
+    run = tmp_path / "runs" / RUN
+    film = make_synthetic_mp4(run / "original.mp4").read_bytes()
+    pieces = iter([film[:100], film[100:]])
+
+    def read(size: int) -> bytes:
+        piece = next(pieces)
+        if piece != film[:100]:
+            api.action("start")  # between two pieces of the upload
+        return piece
+
+    with Heart(api):
+        with pytest.raises(web_gallery.GalleryBusy):
+            api.server.gallery.attach_overhead(RUN, "mp4", len(film) + 1, read)
+        assert api.state()["state"] == "RUNNING"
+        assert _upload(api, film) == (503, {"ok": False, "error": "car_is_driving"})
+        assert _files(run) == {"original.mp4"}
+        api.action("pause")
+    assert _upload(api, film)[0] == 201
+
+
+def test_a_large_upload_is_cut_off_quickly_when_the_car_starts(serve: Callable[..., Api], tmp_path: Path) -> None:
+    api, _ = _open_real(serve)
+    run = tmp_path / "runs" / RUN
+    make_synthetic_mp4(run / "original.mp4")
+    conn = socket.create_connection(("127.0.0.1", api.port), timeout=5.0)
+    conn.sendall(
+        f"POST /api/runs/{RUN}/overhead?ext=mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\nX-RC-Client: {CLIENT}\r\n"
+        f"Content-Type: application/octet-stream\r\nContent-Length: {10**9}\r\n\r\n".encode()
+    )
+    cut: list[float] = []
+
+    def phone() -> None:
+        try:
+            while True:
+                conn.sendall(b"x" * 100_000)
+                time.sleep(0.01)
+        except OSError:
+            cut.append(time.monotonic())
+
+    sender = threading.Thread(target=phone, daemon=True)
+    sender.start()
+    with Heart(api):
+        assert api.action("start")[0] == 200
+        started = time.monotonic()
+        sender.join(4.0)
+        assert cut and cut[0] - started < 3.0  # the upload must not compete with the car for the Wi-Fi
+    conn.close()
+    assert _files(run) == {"original.mp4"}
+
+
+def test_sync_that_ran_out_of_time_is_tried_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = tmp_path / RUN
+    _film(run / "original.mp4", 0.4, above=False)
+    _film(run / "overhead.mp4", 1.6, above=True)
+    gallery = web_gallery.Gallery(tmp_path)
+    with monkeypatch.context() as slow:
+        slow.setattr(web_sync, "TIME_BUDGET_S", 0.0)
+        assert gallery.sync_offset(RUN) == {"offset": 0.0, "estimated": False}
+    found = gallery.sync_offset(RUN)
+    assert found is not None and found["estimated"] and found["offset"] == pytest.approx(1.2, abs=0.21)
+
+
+def test_seeking_past_the_end_of_the_film_shows_its_last_picture(tmp_path: Path) -> None:
+    run = tmp_path / RUN
+    make_synthetic_mp4(run / "original.mp4", num_frames=50)
+    make_synthetic_mp4(run / "overhead.mp4", num_frames=10)
+    frames = web_gallery.Gallery(tmp_path).play(RUN, "original", 1.5, 1.0, True, 0.0)
+    assert frames is not None
+    assert [web_gallery.FRAME_HEADER.unpack_from(chunk)[0] for chunk in frames] == [0, 1]
+
+
+def test_run_with_only_an_overhead_film_or_a_broken_one(serve: Callable[..., Api], tmp_path: Path) -> None:
+    alone, broken = tmp_path / "runs" / RUN, tmp_path / "runs" / "live_20261225_030000"
+    make_synthetic_mp4(tmp_path / "x.mp4")
+    alone.mkdir(parents=True)
+    shutil.move(tmp_path / "x.mp4", alone / "overhead.mp4")
+    make_synthetic_mp4(broken / "original.mp4")
+    (broken / "overhead.webm").write_bytes(b"not a video")
+    api = serve()
+    assert {r["name"]: r["views"] for r in api.get("/api/runs")[1]["runs"]} == {
+        alone.name: ["overhead"], broken.name: ["original", "overhead"],
+    }
+    assert api.raw("GET", f"/api/runs/{alone.name}/thumb")[0] == 200
+    assert api.raw("GET", f"/api/runs/{alone.name}/play?view=overhead&still=1")[0] == 200
+    assert api.get(f"/api/runs/{alone.name}/telemetry")[0] == 200
+    assert api.raw("GET", f"/api/runs/{alone.name}/sync")[0] == 404
+    assert api.get(f"/api/runs/{broken.name}/sync") == (200, {"offset": 0.0, "estimated": False})
+    status, body = api.raw("GET", f"/api/runs/{broken.name}/play?view=original&speed=4&overhead=0")
+    assert status == 200 and body[9:11] == b"\xff\xd8"
+
+
+def test_replay_releases_both_decoders_when_the_browser_leaves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = tmp_path / RUN
+    make_synthetic_mp4(run / "original.mp4", num_frames=50)
+    make_synthetic_mp4(run / "overhead.mp4", num_frames=50)
+    opened: list[Any] = []
+
+    def capture(name: str) -> Any:
+        opened.append(cv2_capture(name))
+        return opened[-1]
+
+    cv2_capture = cv2.VideoCapture
+    monkeypatch.setattr(web_gallery.cv2, "VideoCapture", capture)
+    frames = web_gallery.Gallery(tmp_path).play(RUN, "original", 0.0, 1.0, False, 0.0)
+    assert frames is not None
+    next(frames), next(frames)
+    frames.close()  # type: ignore[attr-defined]
+    assert len(opened) == 2 and not any(c.isOpened() for c in opened)
+
+
+def test_start_of_motion_ignores_a_still_scene_and_falls_back_to_telemetry(tmp_path: Path) -> None:
+    still = _film(tmp_path / "still.mp4", 99.0, above=True)
+    assert web_sync.overhead_start(still) is None
+    frozen = _film(tmp_path / "frozen.mp4", 99.0, above=False)
+    times = [i / 25 for i in range(100)]
+    assert web_sync.onboard_start(frozen, times, [0.0] * 50 + [40.0] * 50) == pytest.approx(2.0)
+    assert web_sync.onboard_start(frozen, times, [0.0] * 100) is None

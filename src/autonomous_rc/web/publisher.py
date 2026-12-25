@@ -6,9 +6,11 @@ The control loop only calls publish(), which appends a reference and returns.
 from __future__ import annotations
 
 from collections import deque
+import csv
 from dataclasses import dataclass, replace
 import json
 import logging
+import math
 from pathlib import Path
 import threading
 import time
@@ -30,6 +32,11 @@ STREAM_MAX_FPS = 30.0
 JPEG_QUALITY = 70
 MAX_QUEUED_RECORD_FRAMES = 40
 META_FILE = "run_meta.json"
+DIAGNOSTICS_FILE = "diagnostics.csv"
+DIAGNOSTICS_HEADER = (
+    "frame", "wall_time", "state", "lane", "confidence", "lateral_error", "edge_bias", "preview_heading",
+    "detect_ms", "frame_age_ms", "send_failures_total", "fps",
+)
 
 
 def encode_jpeg(image: np.ndarray, max_width: int = STREAM_MAX_WIDTH, quality: int = JPEG_QUALITY) -> bytes:
@@ -43,12 +50,24 @@ def encode_jpeg(image: np.ndarray, max_width: int = STREAM_MAX_WIDTH, quality: i
 
 
 @dataclass(frozen=True)
+class Diagnostics:
+    """Loop facts of one frame, already known to the control thread."""
+
+    wall_time: float  # any monotonic clock, seconds
+    state: str
+    detect_ms: float
+    frame_age_ms: float | None
+    send_failures_total: int | None
+
+
+@dataclass(frozen=True)
 class ViewFrame:
     packet: FramePacket
     lane: LaneEstimate
     command: ControlCommand
     fps: float
     record_time: float | None  # None: show only, do not record
+    diag: Diagnostics | None = None
 
 
 class ViewPublisher:
@@ -69,6 +88,8 @@ class ViewPublisher:
         self._last_encode = 0.0
         self._recorder: RaceRecorder | None = None
         self._rec_idx = 0
+        self._diag: dict[int, tuple[Any, ...]] = {}  # rows of the current recording by frame index
+        self._offered = 0  # control thread: frames handed over since begin_recording()
         self.recording = False
         self.recording_error: str | None = None
         self.dropped = 0
@@ -81,6 +102,7 @@ class ViewPublisher:
             self._latest = frame
             if frame.record_time is not None:
                 self._items.append(("frame", frame))
+                self._offered += 1
                 self._queued_frames += 1
                 if self._queued_frames > MAX_QUEUED_RECORD_FRAMES:
                     for i, (kind, _) in enumerate(self._items):
@@ -93,10 +115,11 @@ class ViewPublisher:
             self._cond.notify_all()
 
     def begin_recording(self, run_name: str, meta: VideoMetadata) -> None:
+        self._offered = 0
         self._put("begin", (run_name, meta))
 
     def end_recording(self, run_meta: dict[str, Any]) -> None:
-        self._put("end", run_meta)
+        self._put("end", {**run_meta, "record_dropped": self._offered})  # minus the written ones, see _end()
 
     def close(self) -> None:
         with self._cond:
@@ -161,6 +184,7 @@ class ViewPublisher:
                         rendered = (value, self._render(value))
                         stamped = replace(value.packet, timestamp=value.record_time, frame_idx=self._rec_idx)
                         self._recorder.record(stamped, rendered[1], value.command, copy_images=False)
+                        self._diag[self._rec_idx] = self._diagnostics_row(value)
                         self._rec_idx += 1
                 except Exception as exc:  # recording trouble must never reach the control loop
                     LOG.warning("recording failed: %s", exc)
@@ -200,9 +224,40 @@ class ViewPublisher:
             frame.packet.image, frame.lane, frame.command, fps=frame.fps, profile_name=frame.lane.profile_name
         )
 
+    @staticmethod
+    def _diagnostics_row(frame: ViewFrame) -> tuple[Any, ...]:
+        lane, d = frame.lane, frame.diag
+        age = d.frame_age_ms if d is not None else None
+        return (
+            d.wall_time if d is not None else frame.record_time,
+            d.state if d is not None else "",
+            lane.status.value,
+            f"{lane.confidence:.3f}",
+            f"{lane.lateral_error:.4f}",
+            f"{lane.edge_bias:.4f}",
+            f"{lane.preview_heading:.4f}",
+            f"{d.detect_ms:.2f}" if d is not None else "",
+            f"{age:.1f}" if age is not None and math.isfinite(age) else "",
+            d.send_failures_total if d is not None and d.send_failures_total is not None else "",
+            f"{frame.fps:.2f}",
+        )
+
+    def _write_diagnostics(self, run_dir: Path) -> None:
+        """One row per telemetry.csv row. The recorder may have dropped frames, so its file decides."""
+        with (run_dir / "telemetry.csv").open(newline="", encoding="utf-8") as fh:
+            frames = [int(row["frame"]) for row in csv.DictReader(fh)]
+        start = self._diag[frames[0]][0] if frames else 0.0
+        with (run_dir / DIAGNOSTICS_FILE).open("w", newline="", encoding="utf-8") as fh:
+            out = csv.writer(fh)
+            out.writerow(DIAGNOSTICS_HEADER)
+            for frame in frames:
+                wall, *rest = self._diag[frame]
+                out.writerow((frame, f"{wall - start:.6f}", *rest))
+
     def _begin(self, run_name: str, meta: VideoMetadata) -> None:
         self._end({})
         self._rec_idx = 0
+        self._diag = {}
         self.recording_error = None
         cfg = replace(self._cfg.recorder, mode="live_drop_oldest", output_dir=str(self._runs_dir))
         recorder = RaceRecorder(cfg, width=meta.width, height=meta.height, fps=meta.fps, run_name=run_name)
@@ -217,7 +272,9 @@ class ViewPublisher:
             return
         try:
             bundle = recorder.close()
+            self._write_diagnostics(bundle.run_dir)
             if run_meta:
+                run_meta["record_dropped"] -= bundle.frames_written
                 path = bundle.run_dir / META_FILE
                 path.write_text(json.dumps(run_meta, ensure_ascii=False, indent=1), encoding="utf-8")
         except Exception as exc:

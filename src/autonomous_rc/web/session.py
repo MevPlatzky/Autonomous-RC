@@ -24,10 +24,10 @@ from typing import Any
 from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
-from autonomous_rc.perception.lane_detector import LaneDetector
-from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
+from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
+from autonomous_rc.perception.types import LaneEstimate, SurfaceInfo, TrackingStatus
 from autonomous_rc.simulation import build_track, list_available_tracks
-from autonomous_rc.web.publisher import ViewFrame, ViewPublisher
+from autonomous_rc.web.publisher import Diagnostics, ViewFrame, ViewPublisher
 from autonomous_rc.web.sim_live import SimulatorLiveBackend
 
 LOG = logging.getLogger(__name__)
@@ -36,9 +36,15 @@ RACE_SECONDS = 60.0
 REAL_DEADMAN_S = 2.0
 SIM_DEADMAN_S = 10.0  # no safety role: only stops a forgotten simulation from burning CPU
 RECORD_TAIL_S = 1.5  # keep filming briefly after a stop, to see why the lane was lost
-PROFILES = ("white_board_black_dash", "pink_board_black_dash")
+MAX_STOP_EVENTS = 50
 # Offered in the UI. True marks a config that is faster in simulation but leaves the lane more often.
-CONFIG_CHOICES = {"config.night.yaml": False, "config.night_fast.yaml": True, "config.tuned.yaml": False}
+CONFIG_CHOICES = {
+    "config.live_v1.yaml": False,
+    "config.night.yaml": False,
+    "config.night_fast.yaml": True,
+    "config.tuned.yaml": False,
+}
+DEFAULT_CONFIGS = ("config.live_v1.yaml", "config.night.yaml", "config.tuned.yaml")  # the first that exists
 ACTIONS = ("start", "pause", "rearm", "faster", "slower", "lap", "new_race")
 _KEY = {"rearm": ord("e"), "faster": ord("+"), "slower": ord("-")}
 
@@ -70,8 +76,20 @@ def load_run_live() -> ModuleType:
 
 
 def default_config_path(root: Path = REPO_ROOT) -> Path:
-    night = root / "config.night.yaml"
-    return night if night.is_file() else root / "config.tuned.yaml"
+    return next((root / n for n in DEFAULT_CONFIGS if (root / n).is_file()), root / DEFAULT_CONFIGS[-1])
+
+
+def surface_dict(surface: SurfaceInfo | None) -> dict[str, Any] | None:
+    """What the detector believes it drives on, for the browser and run_meta.json."""
+    if surface is None:
+        return None
+    b, g, r = surface.road_bgr or (0, 0, 0)
+    return {
+        "auto": surface.auto,
+        "road_is_dark": surface.road_is_dark,
+        "road_rgb": [int(r), int(g), int(b)] if surface.road_bgr is not None else None,
+        "confidence": round(float(surface.confidence), 2),
+    }
 
 
 @dataclass(frozen=True)
@@ -79,7 +97,6 @@ class SessionOptions:
     mode: str  # "sim" | "real"
     track: str = ""
     direction: str = "cw"
-    profile: str = PROFILES[0]
     speed_cap: float = 35.0
     auto_stop: bool = True
     record: bool = True
@@ -109,6 +126,7 @@ class _Race:
     shortcuts: int = 0
     recorded_s: float = 0.0
     tail_s: float = 0.0
+    stop_events: list[dict[str, Any]] = field(default_factory=list)  # why the car stopped, for run_meta.json
 
 
 class DriveSession:
@@ -155,6 +173,7 @@ class DriveSession:
         self._fps = 0.0
         self._last_step = float("-inf")
         self._detect_ms = 0.0
+        self._age_ms: float | None = None  # picture age when its command had been sent
         self._lane: LaneEstimate | None = None
         self._command = ControlCommand.stop()
         self._seq = 0
@@ -270,6 +289,7 @@ class DriveSession:
                     LOG.exception("closing the backend failed")
             self._phase = final
             self._command = ControlCommand.stop()
+            self._refresh()  # notes the stop before the recording ends
             self._finish_recording()
             self.publisher.close()
             self._refresh()
@@ -315,6 +335,7 @@ class DriveSession:
             t0 = time.perf_counter()
             lane, command = live.process(packet)  # detect -> PID -> send_command
             self._detect_ms = (time.perf_counter() - t0) * 1000.0
+            self._age_ms = live.backend.frame_age_ms()
 
             dt = 0.0 if last_ts is None else max(0.0, min(0.5, packet.timestamp - last_ts))
             last_ts = packet.timestamp
@@ -325,7 +346,7 @@ class DriveSession:
             elif self._reason == "lost" and lane.status == TrackingStatus.TRACKING:
                 self._reason = "lost_found"
             self._advance_race(live, running, dt)
-            self._publish(packet, lane, command, running, dt)
+            self._publish(live, packet, lane, command, running, dt)
             self._refresh()
 
     def _measure_fps(self) -> None:
@@ -455,7 +476,7 @@ class DriveSession:
             self.publisher.begin_recording(self._run_name(), live.backend.get_metadata())
 
     def _publish(
-        self, packet: FramePacket, lane: LaneEstimate, command: ControlCommand, running: bool, dt: float
+        self, live: Any, packet: FramePacket, lane: LaneEstimate, command: ControlCommand, running: bool, dt: float
     ) -> None:
         race = self._race
         record_time = None
@@ -466,7 +487,17 @@ class DriveSession:
                 race.recorded_s += max(dt, 1e-3)
             elif race.finished:
                 self._finish_recording()
-        self.publisher.publish(ViewFrame(packet, lane, command, self._fps, record_time))
+        diag = None
+        if record_time is not None:
+            backend = live.backend
+            diag = Diagnostics(
+                wall_time=self._last_step,
+                state=live.state.value,
+                detect_ms=self._detect_ms,
+                frame_age_ms=self._age_ms,
+                send_failures_total=getattr(backend, "send_failures_total", None),
+            )
+        self.publisher.publish(ViewFrame(packet, lane, command, self._fps, record_time, diag))
 
     def _finish_recording(self) -> None:
         race = self._race
@@ -479,7 +510,8 @@ class DriveSession:
                 "mode": o.mode,
                 "track": o.track if o.mode == "sim" else None,
                 "direction": o.direction,
-                "profile": o.profile,
+                "profile": AUTO_PROFILE,
+                "surface": self._surface(),
                 "config": self._config_name,
                 "drive_seconds": round(race.elapsed, 2),
                 "laps": race.laps if o.mode == "sim" or race.laps else None,
@@ -487,8 +519,24 @@ class DriveSession:
                 "lap_times": race.lap_times,
                 "off_track": race.off_track if o.mode == "sim" else None,
                 "shortcuts": race.shortcuts if o.mode == "sim" else None,
+                "stop_events": race.stop_events,
             }
         )
+
+    def _note_stop(self) -> None:
+        """Remember when and why the session left RUNNING. t is on the clock of telemetry.csv."""
+        live, race = self._live, self._race
+        state = live.state.value if self._phase == "open" else self._phase.upper()
+        if self._phase == "error":
+            reason = self._error or "error"
+        elif self._phase != "open":
+            reason = "session_closed"
+        elif state == "FAULT":
+            reason = f"fault: {getattr(live.backend, 'fault_reason', None) or 'unknown'}"
+        else:
+            reason = "paused_by_user" if self._reason == "ready" else self._reason
+        if len(race.stop_events) < MAX_STOP_EVENTS:
+            race.stop_events.append({"t": round(race.recorded_s, 2), "state": state, "reason": reason})
 
     # --- snapshot
     def _status(self, state: str) -> str:
@@ -513,8 +561,12 @@ class DriveSession:
         if self._was_running and not running:
             with self._lock:
                 self._epoch += 1
+            self._note_stop()
         self._was_running = running
         self._snapshot = self._build_snapshot()
+
+    def _surface(self) -> dict[str, Any] | None:
+        return surface_dict(getattr(getattr(self._live, "_detector", None), "surface", None))
 
     def _build_snapshot(self) -> dict[str, Any]:
         self._seq += 1
@@ -523,7 +575,7 @@ class DriveSession:
         backend = live.backend if live is not None else None
         adv: dict[str, Any] = {
             "config": self._config_name,
-            "profile": o.profile,
+            "surface": self._surface(),
             "detect_ms": round(self._detect_ms, 1),
             "kp": self._cfg.control.kp,
             "ki": self._cfg.control.ki,
@@ -566,7 +618,6 @@ class DriveSession:
             "mode": o.mode,
             "track": o.track,
             "direction": o.direction,
-            "profile": o.profile,
             "owner": self.owner,
             "wheel": round(cmd.wheel, 1),
             "steer": round((cmd.wheel - 50.0) * 2.0, 1),
@@ -713,7 +764,7 @@ class SessionManager:
         cap = body.get("speed_cap", 35.0)
         if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0.0 <= cap <= 100.0:
             raise SessionError("bad_speed_cap", 400)
-        track, profile = "", body.get("profile", PROFILES[0])
+        track = ""
         if mode == "sim":
             known = {t["name"]: t for t in self.tracks()}
             track = body.get("track", "")
@@ -721,14 +772,10 @@ class SessionManager:
                 raise SessionError("bad_track", 400)
             if not known[track]["available"]:
                 raise SessionError("track_missing", 400)
-            profile = PROFILES[1] if known[track]["color"] == "pink" else PROFILES[0]
-        elif profile not in PROFILES:
-            raise SessionError("bad_profile", 400)
         return SessionOptions(
             mode=mode,
             track=track,
             direction=direction,
-            profile=profile,
             speed_cap=float(cap),
             auto_stop=body.get("auto_stop", True) is not False,
             record=body.get("record", True) is not False,
@@ -759,7 +806,7 @@ class SessionManager:
 
         return run_live.LiveSession(
             factory,
-            LaneDetector(cfg.perception, profile_name=options.profile),
+            LaneDetector(cfg.perception, profile_name=AUTO_PROFILE),
             PidSpeedController(cfg.control),
             speed_cap=options.speed_cap,
             pause_on_lost=options.pause_on_lost and options.mode == "real",

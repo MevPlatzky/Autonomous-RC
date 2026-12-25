@@ -39,6 +39,16 @@ class LaneEstimate:
 
 
 @dataclass(frozen=True)
+class SurfaceInfo:
+    """Which kind of road the detector is following (read-only status for UIs and logs)."""
+
+    auto: bool
+    road_is_dark: bool | None  # None: not decided yet
+    road_bgr: tuple[int, int, int] | None  # median road color currently used as the reference
+    confidence: float  # [0, 1]
+
+
+@dataclass(frozen=True)
 class ColorSample:
     """Sampled road/marking median colors for track-color-agnostic calibration."""
 

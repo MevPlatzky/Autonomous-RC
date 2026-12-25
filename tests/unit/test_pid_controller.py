@@ -201,3 +201,50 @@ def test_deadband_keeps_full_speed_for_small_errors_only(default_config: AppConf
     assert small.speed == cfg.max_speed
     assert cfg.min_speed < large.speed < cfg.max_speed
     assert abs(full.speed - cfg.min_speed) < 1e-6
+
+
+def _compensated(default_config: AppConfig, gain: float) -> PidSpeedController:
+    return PidSpeedController(replace(default_config.control, kp=80.0, kd=0.0, ki=0.0, max_wheel_step=100.0, delay_comp=gain))
+
+
+def test_delay_compensation_unwinds_a_turn_that_is_already_on_its_way(default_config: AppConfig) -> None:
+    """The camera still shows the old error, but the commands in flight will already remove part of it."""
+    plain, comp = _compensated(default_config, 0.0), _compensated(default_config, 1.0)
+    for sign, side in ((1.0, 1.0), (-1.0, -1.0)):
+        plain.reset(), comp.reset()
+        wheels = [
+            (plain.compute(_lane(0.3 * sign), i * 0.04).wheel, comp.compute(_lane(0.3 * sign), i * 0.04).wheel)
+            for i in range(20)
+        ]
+        assert wheels[0][0] == wheels[0][1]  # nothing has been sent yet
+        assert abs(wheels[-1][1] - 50.0) < 0.9 * abs(wheels[-1][0] - 50.0)
+        assert (wheels[-1][1] - 50.0) * side > 0.0  # softer, never the opposite way
+
+
+def test_delay_compensation_uses_what_was_really_sent(default_config: AppConfig) -> None:
+    driven, parked = _compensated(default_config, 1.0), _compensated(default_config, 1.0)
+    for i in range(20):
+        a = driven.compute(_lane(0.3), i * 0.04)
+        b = parked.compute(_lane(0.3), i * 0.04)
+        parked.note_sent(replace(b, speed=0.0))  # paused: the car does not turn
+    assert abs(b.wheel - 74.0) < 1e-6 and a.wheel < b.wheel
+
+
+def test_delay_compensation_forgets_the_past_on_reset_and_after_a_stall(default_config: AppConfig) -> None:
+    ctrl = _compensated(default_config, 1.0)
+    fresh = ctrl.compute(_lane(0.2), 0.0).wheel
+    for i in range(20):
+        ctrl.compute(_lane(0.9), 0.04 * i)
+    ctrl.reset()
+    assert ctrl.compute(_lane(0.2), 0.0).wheel == fresh
+    wheel = ctrl.compute(_lane(0.2), 30.0).wheel  # a 30 s gap must neither hang nor explode
+    assert 0.0 <= wheel <= 100.0
+
+
+def test_turn_throttle_boost_adds_power_only_in_turns(default_config: AppConfig) -> None:
+    cfg = replace(default_config.control, min_speed=40.0, max_speed=40.0, turn_throttle_boost=20.0, max_wheel_step=100.0)
+    ctrl = PidSpeedController(cfg)
+    assert ctrl.compute(_lane(0.0), 0.0).speed == 40.0
+    ctrl.reset()
+    assert ctrl.compute(_lane(1.0), 0.0).speed > 55.0
+    assert ctrl.compute(_lane(0.0, status=TrackingStatus.LOST), 0.04).speed <= cfg.lost_lane_speed

@@ -251,3 +251,25 @@ def test_night_configs_keep_the_calibrated_car(repo_root: Path, name: str) -> No
     assert (night.simulation, night.safety, night.protocol) == (tuned.simulation, tuned.safety, tuned.protocol)
     assert (night.steering.center_byte, night.throttle.stop_byte) == (113, 128)
     assert 0.3 <= night.control.lost_hold_s <= 0.6
+
+
+def test_live_profile_loads_with_the_measured_car_and_untouched_calibration(repo_root: Path) -> None:
+    live, base = load_config(repo_root / "config.live_v1.yaml"), load_config(repo_root / "config.tuned.yaml")
+    assert (live.steering, live.throttle, live.safety, live.protocol) == (
+        base.steering, base.throttle, base.safety, base.protocol,
+    )
+    assert live.control.delay_comp > 0.0 and live.control.turn_throttle_boost > 0.0
+    assert base.control.delay_comp == 0.0  # older configs drive exactly as before
+    # The simulated car and the car model inside the controller must describe the same vehicle.
+    lag_s = live.simulation.latency_frames / live.simulation.fps
+    assert abs(lag_s - live.control.plant_delay_s) < 0.03
+    assert live.simulation.steer_response_tau_s == live.control.plant_steer_tau_s
+    assert live.simulation.max_speed_mps == live.control.plant_speed_mps
+
+
+def test_out_of_range_delay_compensation_is_rejected(repo_root: Path, tmp_path: Path) -> None:
+    text = (repo_root / "config.live_v1.yaml").read_text(encoding="utf-8")
+    bad = tmp_path / "bad.yaml"
+    bad.write_text(text.replace("  plant_delay_s: 0.26", "  plant_delay_s: 9.0"), encoding="utf-8")
+    with pytest.raises(ValueError, match="plant_delay_s"):
+        load_config(bad)

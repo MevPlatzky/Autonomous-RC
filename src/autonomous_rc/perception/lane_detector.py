@@ -10,7 +10,9 @@ import numpy as np
 
 from autonomous_rc.config import PerceptionConfig, TrackProfileConfig
 from autonomous_rc.core.types import FramePacket
-from autonomous_rc.perception.types import ColorSample, LaneEstimate, TrackingStatus
+from autonomous_rc.perception.types import ColorSample, LaneEstimate, SurfaceInfo, TrackingStatus
+
+AUTO_PROFILE = "auto"  # classify the surface at runtime instead of naming a profile
 
 
 def _bgr_to_luminance(bgr: tuple[int, int, int]) -> float:
@@ -112,6 +114,96 @@ _CHAIN_MIN_ALIGN = 0.3  # cosine of the sharpest bend accepted between consecuti
 _JOIN_GAP_PX = 24  # max column gap (working-width pixels) bridged between border pieces
 _EDGE_Z = 2.5  # borders within this range contribute to the edge push
 
+# Surface classification (auto profile). Frame counts assume ~25 FPS.
+# Config profile that supplies the parameters per kind (key: road_is_dark); any other profile of
+# the same polarity is the fallback. The light one is the more sensitive of two near-identical
+# board profiles and serves every light board, whatever its color.
+_SURFACE_PARAMS = {False: "pink_board_black_dash", True: "dark_mat_white_dash"}
+_STROKE_KERNEL = np.ones((3, 21), dtype=np.uint8)  # wider than any dash or border stroke
+_STROKE_CONTRAST = 25  # gray levels between a stroke and the road around it
+_STROKE_ROAD_TOL = 0.25  # what surrounds a stroke must match the road luminance this closely
+_STROKE_MIN_PX = 40  # fewer stroke pixels than this say nothing about the surface
+_SURFACE_MIN_SCORE = 0.3  # weaker evidence neither makes nor overturns a decision
+_SURFACE_ALPHA = 0.2  # smoothing of the reported confidence
+_SURFACE_CONFIRM_FRAMES = 10  # tracked, agreeing frames that make a decision trusted
+_SURFACE_FLIP_FRAMES = 5  # consecutive opposing frames that correct an untrusted decision
+_SURFACE_FLIP_FRAMES_TRUSTED = 50  # the same for a trusted one: outlasts driving through a hard shadow
+_SURFACE_FORGET_FRAMES = 50  # untracked frames after which trust expires (car was moved)
+
+
+class _SurfaceClassifier:
+    """Decides between a light board with dark ink and a dark road with light paint.
+
+    Compares thin dark strokes with thin light strokes, counting only strokes that lie directly
+    on the road color. No absolute brightness, hue or saturation is involved.
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.road_is_dark: bool | None = None
+        self.trusted = False
+        self._belief = 0.0  # smoothed score: +1 only dark strokes, -1 only light strokes
+        self._agreeing = 0
+        self._opposing = 0
+        self._untracked = 0
+
+    @property
+    def confidence(self) -> float:
+        if self.road_is_dark is None:
+            return 0.0
+        return max(0.0, -self._belief if self.road_is_dark else self._belief)
+
+    @staticmethod
+    def score(roi_bgr: np.ndarray, road_bgr: np.ndarray | None) -> float | None:
+        """[-1, 1] balance of dark (+) versus light (-) strokes, or None without evidence."""
+        gray = cv2.GaussianBlur(cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY), (5, 5), 0)
+        if road_bgr is None:
+            h, w = gray.shape
+            road = float(np.median(gray[h // 2 :, int(0.3 * w) : int(0.7 * w)]))
+        else:
+            road = float(road_bgr @ _LUMA_BGR)
+        tol = max(20.0, _STROKE_ROAD_TOL * road)
+        counts = []
+        for op in (cv2.MORPH_CLOSE, cv2.MORPH_OPEN):  # removes dark strokes / removes light strokes
+            around = cv2.morphologyEx(gray, op, _STROKE_KERNEL)
+            strokes = cv2.compare(cv2.absdiff(around, gray), _STROKE_CONTRAST, cv2.CMP_GT)
+            on_road = cv2.inRange(around, max(0.0, road - tol), min(255.0, road + tol))
+            counts.append(cv2.countNonZero(cv2.bitwise_and(strokes, on_road)))
+        dark, light = counts
+        return (dark - light) / (dark + light) if dark + light >= _STROKE_MIN_PX else None
+
+    def update(self, score: float | None, *, tracked: bool) -> bool:
+        """Feed one frame; `tracked` says whether the lane was held. Returns True on a decision change."""
+        self._untracked = 0 if tracked else self._untracked + 1
+        if self._untracked >= _SURFACE_FORGET_FRAMES:
+            self.trusted = False
+            self._agreeing = 0
+        if score is None or (self.trusted and not tracked):
+            return False  # off the lane the view shows floor and furniture: keep the decision
+        if self.road_is_dark is None:
+            if abs(score) < _SURFACE_MIN_SCORE:
+                return False
+            self.road_is_dark = score < 0.0
+            self._belief = score
+            return True
+        self._belief += _SURFACE_ALPHA * (score - self._belief)
+        if (score < 0.0) == self.road_is_dark:
+            self._opposing = 0
+            self._agreeing += int(tracked)
+            self.trusted = self.trusted or self._agreeing >= _SURFACE_CONFIRM_FRAMES
+            return False
+        if abs(score) < _SURFACE_MIN_SCORE:
+            return False
+        self._opposing += 1
+        if self._opposing < (_SURFACE_FLIP_FRAMES_TRUSTED if self.trusted else _SURFACE_FLIP_FRAMES):
+            return False
+        self.reset()
+        self.road_is_dark = score < 0.0
+        self._belief = score
+        return True
+
 
 class LaneDetector:
     """Deterministic, track-color-agnostic dashed centerline detector."""
@@ -122,6 +214,8 @@ class LaneDetector:
         profile_name: str | None = None,
     ) -> None:
         self._cfg = perception_cfg
+        self._auto = False
+        self._surface = _SurfaceClassifier()
         initial_name = profile_name if profile_name is not None else perception_cfg.default_profile
         self.set_profile(initial_name)
 
@@ -159,21 +253,37 @@ class LaneDetector:
         return self._profile_name
 
     @property
+    def surface(self) -> SurfaceInfo:
+        """What the detector currently believes it is driving on."""
+        road = None if self._road_bgr is None else tuple(int(round(c)) for c in self._road_bgr)
+        if self._auto:
+            return SurfaceInfo(True, self._surface.road_is_dark, road, round(self._surface.confidence, 3))
+        return SurfaceInfo(False, self._profile.polarity == "light_on_dark", road, 1.0)
+
+    @property
     def active_profile(self) -> TrackProfileConfig:
         return self._profile
 
     def set_profile(self, profile_name: str) -> None:
+        if profile_name == AUTO_PROFILE:
+            for road_is_dark in (True, False):  # a missing polarity must fail here, not mid-drive
+                self._use_surface(road_is_dark=road_is_dark)
+            self._auto = True
+            self.reset()
+            return
         if profile_name not in self._cfg.profiles:
             available = ", ".join(sorted(self._cfg.profiles.keys()))
             raise ValueError(
                 f"Unknown track profile '{profile_name}'. Available profiles: {available}"
             )
+        self._auto = False
         self._profile_name = profile_name
         self._profile = self._cfg.profiles[profile_name]
         self._morph_kernel = self._build_morph_kernel(self._profile)
         self.reset()
 
     def set_custom_profile(self, profile: TrackProfileConfig, name: str = "custom") -> None:
+        self._auto = False
         self._profile_name = name
         self._profile = profile
         self._morph_kernel = self._build_morph_kernel(self._profile)
@@ -197,6 +307,50 @@ class LaneDetector:
         self._smoothed_bias = 0.0
         self._smoothed_heading = 0.0
         self._smoothed_turn_in = 0.0
+        self._surface.reset()
+        if self._auto:
+            self._use_surface(road_is_dark=False)  # assumed until the first frame is seen
+
+    def _use_surface(self, *, road_is_dark: bool) -> None:
+        """Load the parameters of a surface kind."""
+        polarity = "light_on_dark" if road_is_dark else "dark_on_light"
+        profiles = self._cfg.profiles
+        ordered = [profiles.get(_SURFACE_PARAMS[road_is_dark]), *profiles.values()]
+        match = next((p for p in ordered if p is not None and p.polarity == polarity), None)
+        if match is None:
+            raise ValueError(f"The '{AUTO_PROFILE}' profile needs a configured {polarity} profile")
+        self._profile = match
+        self._profile_name = f"{AUTO_PROFILE}:{'dark' if road_is_dark else 'light'}"
+        self._morph_kernel = self._build_morph_kernel(match)
+
+    def _classify_surface(self, roi_bgr: np.ndarray) -> None:
+        """Auto profile: update the surface decision and switch polarity when it changes."""
+        surface = self._surface
+        tracked = self._has_lock and self._lost_frames == 0
+        # Once trusted, compare against the color of the driven lane rather than whatever is ahead.
+        reference = self._road_bgr if surface.trusted and tracked else None
+        if surface.update(surface.score(roi_bgr, reference), tracked=tracked):
+            wanted = "light_on_dark" if surface.road_is_dark else "dark_on_light"
+            if self._profile.polarity != wanted:
+                self._use_surface(road_is_dark=bool(surface.road_is_dark))
+                # Positions and colors measured with the wrong polarity are meaningless now. The
+                # smoothed error stays, so the wheel does not jump.
+                self._drop_lock()
+                self._lost_frames = self._cfg.max_coast_frames + 1
+                self._lane_half = None
+                self._road_bgr = None
+        if not surface.trusted and not self._has_lock:
+            self._road_bgr = None  # sampled again on every frame until a lane is found
+
+    def _drop_lock(self) -> None:
+        """Forget where the lane was, but keep the smoothed error."""
+        self._has_lock = False
+        self._smoothed_band_x = None
+        self._smoothed_poly = None
+        self._last_polyline = ()
+        self._last_lookahead = None
+        self._jump_cand_count = 0
+        self._jump_cand_err = None
 
     def _get_trapezoid_mask(self, roi_h: int, roi_w: int) -> tuple[np.ndarray, np.ndarray]:
         key = (roi_h, roi_w)
@@ -896,6 +1050,8 @@ class LaneDetector:
         )
 
         trap_mask, row_active = self._get_trapezoid_mask(roi_h, roi_w)
+        if self._auto:
+            self._classify_surface(roi_bgr)
         if self._road_bgr is None:
             self._update_road_color(roi_bgr, np.zeros((roi_h, roi_w), dtype=np.uint8), tracked=False)
         dash_mask, border_mask, rail_labels = self._segment_markings(roi_bgr, trap_mask, row_active)
@@ -1062,13 +1218,7 @@ class LaneDetector:
             self._smoothed_error = 0.0
         if abs(self._smoothed_curvature) < 1e-4:
             self._smoothed_curvature = 0.0
-        self._has_lock = False
-        self._smoothed_band_x = None
-        self._smoothed_poly = None
-        self._last_polyline = ()
-        self._last_lookahead = None
-        self._jump_cand_count = 0
-        self._jump_cand_err = None
+        self._drop_lock()
 
         return LaneEstimate(
             status=TrackingStatus.LOST,

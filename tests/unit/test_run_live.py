@@ -131,14 +131,13 @@ def test_estop_requires_rearm_and_returns_to_paused(live: Any, default_config: A
     assert session.state == live.LiveState.PAUSED
 
 
-def test_profile_toggle_pauses_and_quit_keys(live: Any, default_config: AppConfig) -> None:
+def test_no_profile_key_and_quit_keys(live: Any, default_config: AppConfig) -> None:
     session, _ = _session(live, default_config)
     session.handle_key(ord(" "))
-    session.handle_key(ord("m"))
-    assert session._detector.profile_name == "pink_board_black_dash"
-    assert session.state == live.LiveState.PAUSED
-    session.handle_key(ord("M"))
-    assert session._detector.profile_name == "white_board_black_dash"
+    for key in "mM":  # the former white/pink toggle: the surface is detected automatically now
+        assert session.handle_key(ord(key)) is True
+        assert session.state == live.LiveState.RUNNING
+        assert session._detector.profile_name == "white_board_black_dash"
     assert session.handle_key(ord("q")) is False
     assert session.handle_key(27) is False
 
@@ -237,6 +236,7 @@ def test_dry_run_never_opens_a_socket_transport(live: Any, default_config: AppCo
     assert isinstance(backend._udp._transport, live.NullUdpTransport)
     args = live.build_parser().parse_args([])
     assert args.no_pause_on_lost is False and args.max_speed_cap == 35.0
+    assert args.profile == "auto"
 
 
 def _hold_cfg(cfg: AppConfig, hold_s: float = 0.6) -> AppConfig:

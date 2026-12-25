@@ -125,3 +125,14 @@ def test_non_track_sample_video_graceful(default_config: AppConfig, tmp_path: Pa
     assert summary.total_frames > 0
     assert summary.bundle is not None
     _assert_bundle_synced(summary.bundle.run_dir, summary.total_frames)
+
+
+@pytest.mark.parametrize(("video", "expected"), [(TRACK_A_VIDEO, "auto:dark"), (TRACK_B_VIDEO, "auto:light")])
+def test_auto_surface_never_flips_on_real_video(default_config: AppConfig, video: Path, expected: str) -> None:
+    if not video.is_file():
+        pytest.skip(f"Reference video absent: {video.name}")
+    detector = LaneDetector(default_config.perception, profile_name="auto")
+    with VideoFileBackend(video) as backend:
+        packets = (backend.read_frame() for _ in range(150))
+        names = {detector.detect(packet).profile_name for packet in packets if packet is not None}
+    assert names == {expected}

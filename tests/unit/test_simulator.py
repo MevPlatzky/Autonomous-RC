@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import yaml
 
-from autonomous_rc.config import AppConfig, load_config
+from autonomous_rc.config import AppConfig, SimulationConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import BatteryLevel, ControlCommand, FramePacket
 from autonomous_rc.perception.lane_detector import LaneDetector
@@ -27,6 +27,7 @@ from autonomous_rc.simulation import (
     list_available_tracks,
     rectify_board_image,
 )
+from autonomous_rc.simulation.physics import CarState
 
 
 def test_simulation_config_defaults_and_backward_compat(repo_root: Path, tmp_path: Path) -> None:
@@ -275,3 +276,26 @@ def test_shortcut_across_lanes_is_counted_and_not_credited(default_config: AppCo
     assert report.shortcut_events == 1
     assert report.progress_laps == 0.0
     assert report.to_dict()["shortcut_events"] == 1
+
+
+def test_measured_car_model_adds_friction_steering_lag_and_trim_error(default_config: AppConfig) -> None:
+    base = replace(default_config.simulation, latency_frames=0, throttle_response_tau_s=0.0)
+    real = replace(
+        base, steer_response_tau_s=0.25, static_drag_mps=0.05, steer_drag_mps=0.09, steer_center_error_pct=5.0
+    )
+
+    def settle(sim_cfg: SimulationConfig, wheel: float, steps: int = 60) -> CarState:
+        phys = BicycleCarPhysics(sim_cfg, default_config.steering, default_config.throttle)
+        for _ in range(steps):
+            phys.step(ControlCommand(wheel=wheel, speed=50.0), 0.04)
+        return phys.state
+
+    straight, turning = settle(real, 55.0), settle(real, 100.0)
+    assert abs(straight.steer_rad) < 1e-9  # 55 % is the true centre of this car
+    assert settle(base, 55.0).speed_mps - straight.speed_mps == pytest.approx(0.05)
+    assert turning.speed_mps < straight.speed_mps - 0.07  # scrubbing tyres slow the car in a turn
+    assert abs(settle(real, 100.0, steps=3).steer_rad) < 0.5 * abs(turning.steer_rad)
+    phys = BicycleCarPhysics(real, default_config.steering, default_config.throttle)
+    for _ in range(20):
+        phys.step(ControlCommand(wheel=100.0, speed=0.0), 0.04)
+    assert phys.state.speed_mps == 0.0  # friction never pushes the car backwards

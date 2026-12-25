@@ -12,6 +12,7 @@ import pytest
 from autonomous_rc.config import AppConfig
 from autonomous_rc.core.types import FramePacket
 from autonomous_rc.perception import (
+    AUTO_PROFILE,
     LaneDetector,
     TrackingStatus,
     profile_from_color_sample,
@@ -385,3 +386,144 @@ def test_wide_entry_moves_outward_only_while_the_turn_is_still_far(default_confi
                 est = detector.detect(FramePacket(i * 0.04, i, frame))
             bias.append(side * est.edge_bias)
         assert abs(bias[2] - bias[3]) < 1e-6
+
+
+# --- Automatic surface detection ----------------------------------------------------------------
+
+
+def _board(road_bgr: tuple[int, int, int], ink_bgr: tuple[int, int, int] = (22, 22, 24)) -> np.ndarray:
+    """Dashed board of any color, with dark or light paint and a gray floor beside it."""
+    frame = np.full((360, 640, 3), road_bgr, dtype=np.uint8)
+    frame[:187] = (110, 120, 130)
+    frame[187:, :60] = frame[187:, 580:] = (95, 100, 105)
+    for x in (166, 474):
+        cv2.line(frame, (x, 187), (x, 360), ink_bgr, 7)
+    for y in range(208, 352, 34):
+        cv2.rectangle(frame, (315, y), (325, y + 14), ink_bgr, -1)
+    return frame
+
+
+def _auto_run(detector: LaneDetector, frame: np.ndarray, count: int, start: int = 0) -> list[str]:
+    return [detector.detect(FramePacket(i * 0.04, i, frame)).profile_name for i in range(start, start + count)]
+
+
+@pytest.mark.parametrize(
+    ("frame", "is_dark"),
+    [
+        (make_white_board_frame(), False),
+        (make_pink_board_frame(), False),
+        (_board((90, 170, 80)), False),  # green
+        (_board((200, 110, 40)), False),  # blue
+        (_board((60, 200, 220)), False),  # yellow
+        (make_dark_mat_frame(), True),
+        (_board((70, 45, 40), (235, 238, 240)), True),  # dark blue road, white paint
+    ],
+)
+def test_auto_decides_the_surface_on_the_first_frame(
+    default_config: AppConfig, frame: np.ndarray, is_dark: bool
+) -> None:
+    detector = LaneDetector(default_config.perception, profile_name=AUTO_PROFILE)
+    assert detector.surface.auto and detector.surface.road_is_dark is None
+    est = detector.detect(FramePacket(0.0, 0, frame))
+    assert est.status == TrackingStatus.TRACKING and abs(est.lateral_error) < 0.08
+    assert est.profile_name == ("auto:dark" if is_dark else "auto:light")
+    assert detector.surface.road_is_dark is is_dark
+    assert detector.surface.confidence > 0.5
+    assert detector.surface.road_bgr is not None
+    assert len(set(_auto_run(detector, frame, 40, 1))) == 1
+
+
+def test_auto_matches_the_explicit_profile(default_config: AppConfig) -> None:
+    for frame, name in (
+        (_turn_frame(), "pink_board_black_dash"),
+        (make_dark_mat_frame(center_offset_px=40), "dark_mat_white_dash"),
+    ):
+        auto = LaneDetector(default_config.perception, profile_name=AUTO_PROFILE)
+        fixed = LaneDetector(default_config.perception, profile_name=name)
+        for i in range(15):
+            packet = FramePacket(i * 0.04, i, frame)
+            a, b = auto.detect(packet), fixed.detect(packet)
+            assert replace(a, profile_name=b.profile_name) == b
+        assert fixed.surface.auto is False and fixed.surface.confidence == 1.0
+        assert fixed.surface.road_is_dark is auto.surface.road_is_dark
+
+
+def _shadow(frame: np.ndarray) -> np.ndarray:
+    out = frame.copy()
+    out[:, 200:420] = (out[:, 200:420] * 0.4).astype(np.uint8)
+    return out
+
+
+def _glare(frame: np.ndarray) -> np.ndarray:
+    out = frame.copy()
+    for x in range(180, 470, 45):  # thin blown-out reflections, the shape of light paint
+        cv2.line(out, (x, 200), (x + 12, 359), (255, 255, 255), 8)
+    return out
+
+
+@pytest.mark.parametrize("disturb", [_shadow, _glare, lambda f: 255 - f])
+@pytest.mark.parametrize("make", [make_pink_board_frame, make_dark_mat_frame])
+def test_passing_disturbances_do_not_flip_the_surface(default_config: AppConfig, make, disturb) -> None:
+    detector = LaneDetector(default_config.perception, profile_name=AUTO_PROFILE)
+    names = _auto_run(detector, make(), 15)
+    names += _auto_run(detector, disturb(make()), 40, 15)  # 1.6 s
+    names += _auto_run(detector, make(), 10, 55)
+    assert len(set(names)) == 1
+    assert detector.detect(FramePacket(2.6, 65, make())).status == TrackingStatus.TRACKING
+
+
+def test_auto_ignores_the_floor_after_leaving_the_board(default_config: AppConfig) -> None:
+    """Light joints on a dark floor look like a dark road, but the car is off the lane by then."""
+    detector = LaneDetector(default_config.perception, profile_name=AUTO_PROFILE)
+    _auto_run(detector, make_white_board_frame(), 15)
+    floor = np.full((360, 640, 3), (60, 62, 65), dtype=np.uint8)
+    for x in range(20, 640, 150):
+        cv2.line(floor, (x, 190), (x, 359), (190, 190, 190), 6)
+    assert set(_auto_run(detector, floor, 40, 15)) == {"auto:light"}
+
+
+@pytest.mark.parametrize(
+    ("wrong", "right", "expected"),
+    [
+        (make_dark_mat_frame(), make_pink_board_frame(), "auto:light"),
+        (make_white_board_frame(), make_dark_mat_frame(), "auto:dark"),
+    ],
+)
+def test_wrong_first_decision_is_corrected_quickly(
+    default_config: AppConfig, wrong: np.ndarray, right: np.ndarray, expected: str
+) -> None:
+    detector = LaneDetector(default_config.perception, profile_name=AUTO_PROFILE)
+    first = _auto_run(detector, wrong, 1)[0]
+    names = _auto_run(detector, right, 12, 1)
+    assert first != expected and names[-1] == expected
+    assert sum(a != b for a, b in zip([first, *names], names)) == 1  # one correction, no flapping
+    est = detector.detect(FramePacket(1.0, 13, right))
+    assert est.status == TrackingStatus.TRACKING and abs(est.lateral_error) < 0.1
+    road = right[340, 280]  # nothing of the old surface survives in the road reference
+    assert np.allclose(detector.surface.road_bgr, road, atol=12)
+
+
+def test_moving_a_trusted_car_to_another_track_is_noticed(default_config: AppConfig) -> None:
+    detector = LaneDetector(default_config.perception, profile_name=AUTO_PROFILE)
+    _auto_run(detector, make_pink_board_frame(), 20)
+    lifted = np.full((360, 640, 3), 90, dtype=np.uint8)
+    _auto_run(detector, lifted, 70, 20)
+    assert _auto_run(detector, make_dark_mat_frame(), 10, 90)[-1] == "auto:dark"
+
+
+def test_auto_rejects_a_config_without_both_polarities_at_once(default_config: AppConfig) -> None:
+    light = {k: p for k, p in default_config.perception.profiles.items() if p.polarity == "dark_on_light"}
+    with pytest.raises(ValueError, match="light_on_dark"):
+        LaneDetector(replace(default_config.perception, profiles=light), profile_name=AUTO_PROFILE)
+
+
+def test_auto_without_evidence_stays_undecided_and_reset_starts_over(default_config: AppConfig) -> None:
+    detector = LaneDetector(default_config.perception, profile_name=AUTO_PROFILE)
+    blank = np.full((360, 640, 3), 200, dtype=np.uint8)
+    est = detector.detect(FramePacket(0.0, 0, blank))
+    assert est.status == TrackingStatus.LOST
+    assert detector.surface.road_is_dark is None and detector.surface.confidence == 0.0
+    _auto_run(detector, make_dark_mat_frame(), 5, 1)
+    assert detector.surface.road_is_dark is True
+    detector.reset()
+    assert detector.surface.road_is_dark is None and detector.surface.road_bgr is None

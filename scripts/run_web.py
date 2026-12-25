@@ -28,7 +28,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--port", type=int, default=8000, help="First port to try (default 8000).")
     parser.add_argument("--host", default="0.0.0.0", help="Listen address (127.0.0.1 = this PC only).")
     parser.add_argument(
-        "--config", type=Path, default=None, help="Config YAML (default: config.night.yaml, else config.tuned.yaml)."
+        "--config",
+        type=Path,
+        default=None,
+        help="Config YAML (default: config.live_v1.yaml, else config.night.yaml, else config.tuned.yaml).",
     )
     parser.add_argument("--runs-dir", type=Path, default=None, help="Recordings folder (default: runs/).")
     parser.add_argument(

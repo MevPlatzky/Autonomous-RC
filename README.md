@@ -116,9 +116,9 @@ If steering or throttle moves opposite to the key pressed, press `X`, set `steer
 Process any FPV video or still track image and generate synchronized `original.mp4`, `overlay.mp4`, and `telemetry.csv` (`time,frame,wheel,speed`) under `runs/`:
 ```powershell
 python scripts/run_video_pipeline.py --list-profiles
-python scripts/run_video_pipeline.py --video reference/videos/2026110811243200.mp4 --profile dark_mat_white_dash
-python scripts/run_video_pipeline.py --video reference/videos/4.mp4 --profile white_board_black_dash
-python scripts/run_video_pipeline.py --image reference/images/1.jpeg --profile pink_board_black_dash
+python scripts/run_video_pipeline.py --video reference/videos/2026110811243200.mp4
+python scripts/run_video_pipeline.py --video reference/videos/4.mp4
+python scripts/run_video_pipeline.py --image reference/images/1.jpeg
 ```
 Add `--show` for a live preview window or `--no-record` to print throughput/detection stats only.
 
@@ -127,13 +127,23 @@ Add `--show` for a live preview window or `--no-record` to print throughput/dete
 python scripts/run_web.py             # simulator and real car
 python scripts/run_web.py --dry-run   # real camera, but no drive command is ever sent
 ```
-Open the printed `PC` address, or the `Phone` address from a phone on the same Wi-Fi (allow Python through the Windows firewall if asked). No internet or extra packages are needed. The default config is `config.night.yaml`; the advanced panel in the cockpit can switch it while the car is stopped, and shows failed Wi-Fi sends.
-- **Config:** `config.night.yaml` if it exists, otherwise `config.tuned.yaml`; override with `--config`.
+Open the printed `PC` address, or the `Phone` address from a phone on the same Wi-Fi (allow Python through the Windows firewall if asked). No internet or extra packages are needed. The default config is `config.live_v1.yaml`; the advanced panel in the cockpit can switch it while the car is stopped, and shows failed Wi-Fi sends.
+- **Config:** the first that exists of `config.live_v1.yaml` (tuned on a simulator calibrated from a real run), `config.night.yaml`, `config.tuned.yaml`; override with `--config`. Leave the speed cap at 100 % with `config.live_v1.yaml`: it drives slowly by itself, and a cap below about 60 % can stall the real car in turns.
+- **Board colour:** detected automatically; there is nothing to choose.
 - **Keys:** `SPACE` start/pause, `X` ESTOP, `+`/`-` speed cap. Leaving the cockpit stops the car.
 - **Safety:** the session always opens PAUSED. A real car also pauses when the controlling browser is silent for 2 seconds or the lane is lost.
 - **Laps** come from simulator ground truth (display only). The real car has no lap sensor, so laps are marked with the `LAP` button.
 - **Speed %** is the command sent to the car, not a measured speed.
 - Recorded races are saved under `runs/` and appear in the gallery (`--runs-dir` selects another folder).
+
+### 7. What Happened in That Run?
+```powershell
+python scripts/analyze_run.py                  # newest runs/live_* folder
+python scripts/analyze_run.py runs/<run>       # any recorded run
+```
+Prints lane state shares, frame rate and stalls, Wi-Fi send failures, how long the wheel was pinned left/right, zigzag, and the 3 most critical moments with their time. It also saves a new `debug_sheet.png` in the run folder with the frames around those moments (existing files are never overwritten; `--no-sheet` skips it).
+- **Source:** `diagnostics.csv` when the run has one. Older runs are labelled `re-detected`: the current lane detector is run again over `original.mp4`, so it may differ from what the car saw. Line crossings always come from `original.mp4`; they mean that a solid line passed under the nose, so confirm them on the sheet.
+- **Overhead video:** put it in the run folder as `overhead.mp4` (or `.mov`, ...) and its frames appear below the car view. The sync is an estimate from the first motion; correct it with `--overhead-offset SECONDS` (overhead time minus telemetry time).
 
 ## Key Documentation
 - Baseline Software Requirements Specification: [docs/SRS.md](docs/SRS.md)

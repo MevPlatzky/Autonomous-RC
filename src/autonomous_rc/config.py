@@ -172,6 +172,17 @@ class ControlConfig:
     lost_hold_decay: float = 1.0
     lost_hold_speed: float = 0.0
     lost_hold_min_turn: float = 40.0
+    # Delay compensation: subtracts the yaw that commands already sent will still produce.
+    # 0 = off. The plant_* values describe the car (measured from an overhead video).
+    delay_comp: float = 0.0
+    plant_delay_s: float = 0.26  # command -> first visible reaction in the video
+    plant_steer_tau_s: float = 0.25  # first-order lag of the front wheels
+    plant_speed_mps: float = 0.439  # speed per 100% throttle before friction
+    plant_static_drag_mps: float = 0.067
+    plant_steer_drag_mps: float = 0.094  # speed lost at full steering lock
+    plant_curvature_left: float = 5.6  # 1/m at full lock
+    plant_curvature_right: float = 11.3
+    turn_throttle_boost: float = 0.0  # extra throttle percent at full lock, against tyre drag
 
 
 @dataclass(frozen=True)
@@ -221,6 +232,11 @@ class SimulationConfig:
     noise_std: float = 4.0
     start_lateral_jitter_m: float = 0.015
     start_yaw_jitter_deg: float = 6.0
+    # Measured on the real car; 0 keeps the ideal car of the older configs.
+    steer_response_tau_s: float = 0.0
+    static_drag_mps: float = 0.0
+    steer_drag_mps: float = 0.0
+    steer_center_error_pct: float = 0.0  # wheel offset (percent) at which the car really goes straight
 
     @property
     def max_episode_time_s(self) -> float:
@@ -854,6 +870,23 @@ def _parse_control(raw: dict[str, Any]) -> ControlConfig:
     if not (0.0 < hold_min_turn <= 100.0):
         raise ValueError("'control.lost_hold_min_turn' must be in range (0, 100]")
 
+    plant: dict[str, float] = {}
+    for key, low, high in (
+        ("delay_comp", 0.0, 1.5),
+        ("plant_delay_s", 0.0, 1.0),
+        ("plant_steer_tau_s", 0.0, 1.0),
+        ("plant_speed_mps", 0.0, 3.0),
+        ("plant_static_drag_mps", 0.0, 1.0),
+        ("plant_steer_drag_mps", 0.0, 1.0),
+        ("plant_curvature_left", 0.0, 40.0),
+        ("plant_curvature_right", 0.0, 40.0),
+        ("turn_throttle_boost", 0.0, 60.0),
+    ):
+        value = _optional_float(sec, key, "control", getattr(ControlConfig, key))
+        if not (low <= value <= high):
+            raise ValueError(f"'control.{key}' must be in range [{low:g}, {high:g}]")
+        plant[key] = value
+
     return ControlConfig(
         kp=kp,
         ki=ki,
@@ -880,6 +913,7 @@ def _parse_control(raw: dict[str, Any]) -> ControlConfig:
         lost_hold_decay=hold_decay,
         lost_hold_speed=hold_speed,
         lost_hold_min_turn=hold_min_turn,
+        **plant,
     )
 
 
@@ -1056,6 +1090,15 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
         if val < 0.0:
             raise ValueError(f"'simulation.{key}' must be >= 0")
 
+    steer_response_tau_s = _float("steer_response_tau_s", defaults.steer_response_tau_s)
+    static_drag_mps = _float("static_drag_mps", defaults.static_drag_mps)
+    steer_drag_mps = _float("steer_drag_mps", defaults.steer_drag_mps)
+    if min(steer_response_tau_s, static_drag_mps, steer_drag_mps) < 0.0:
+        raise ValueError("'simulation' steer_response_tau_s, static_drag_mps and steer_drag_mps must be >= 0")
+    steer_center_error_pct = _float("steer_center_error_pct", defaults.steer_center_error_pct)
+    if not (-25.0 <= steer_center_error_pct <= 25.0):
+        raise ValueError("'simulation.steer_center_error_pct' must be in range [-25, 25]")
+
     return SimulationConfig(
         default_track=default_track,
         tracks_manifest=tracks_manifest,
@@ -1084,6 +1127,10 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
         noise_std=noise_std,
         start_lateral_jitter_m=start_lateral_jitter_m,
         start_yaw_jitter_deg=start_yaw_jitter_deg,
+        steer_response_tau_s=steer_response_tau_s,
+        static_drag_mps=static_drag_mps,
+        steer_drag_mps=steer_drag_mps,
+        steer_center_error_pct=steer_center_error_pct,
     )
 
 

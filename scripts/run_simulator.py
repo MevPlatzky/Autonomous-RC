@@ -21,7 +21,7 @@ if str(_SRC_DIR) not in sys.path:
 from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import FramePacket
-from autonomous_rc.perception.lane_detector import LaneDetector
+from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.pipeline import AutonomousPipeline, StepResult
 from autonomous_rc.recording.race_recorder import RaceRecorder
@@ -59,8 +59,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--profile",
         type=str,
-        default=None,
-        help="Override perception profile name (defaults to track's matching profile).",
+        default=AUTO_PROFILE,
+        help="Debug only: force a perception profile (default: detect the surface automatically).",
     )
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Path to config.yaml.")
     parser.add_argument("--manifest", type=Path, default=None, help="Override sim_tracks.yaml path.")
@@ -171,7 +171,7 @@ def run_episode(
     track_name: str,
     *,
     direction: str,
-    profile_name: str | None = None,
+    profile_name: str = AUTO_PROFILE,
     manifest_path: Path | None = None,
     seed: int = 0,
     randomize: bool = False,
@@ -192,8 +192,7 @@ def run_episode(
         track_image_path=track_image_path,
         save_previews=save_previews,
     )
-    resolved_profile = profile_name or world.default_profile
-    detector = LaneDetector(cfg.perception, profile_name=resolved_profile)
+    detector = LaneDetector(cfg.perception, profile_name=profile_name)
     controller = PidSpeedController(cfg.control)
     renderer = OverlayRenderer(cfg.overlay)
     pipeline = AutonomousPipeline(detector, controller, renderer)

@@ -1,4 +1,4 @@
-"""Kinematic bicycle car model with asymmetric steering, deadzone, and latency queue."""
+"""Kinematic bicycle car model with asymmetric steering, deadzone, friction, and latency queue."""
 
 from __future__ import annotations
 
@@ -116,8 +116,15 @@ class BicycleCarPhysics:
         else:
             effective = safe
 
+        target_steer = self._map_steer_rad(effective.wheel - self._sim.steer_center_error_pct)
+        steer_tau = self._sim.steer_response_tau_s
+        steer_rad = self._state.steer_rad + (dt_s / (steer_tau + dt_s)) * (target_steer - self._state.steer_rad)
+
         target_v = self._map_speed_mps(effective.speed)
-        steer_rad = self._map_steer_rad(effective.wheel)
+        if target_v > 0.0:  # rolling friction, plus tyre scrub that grows with the steering angle
+            full = self._sim.right_max_steer_deg if steer_rad < 0.0 else self._sim.left_max_steer_deg
+            lock = abs(steer_rad) / math.radians(full)
+            target_v = max(0.0, target_v - self._sim.static_drag_mps - lock * self._sim.steer_drag_mps)
 
         tau = self._sim.throttle_response_tau_s
         if tau <= 1e-6:

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0b0e14">
-<title>RC עצמאי</title>
+<title>RC אוטונומי</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0e14'/%3E%3Cpath d='M10 27 14 5h4l-1 6h-3zM13 27l1-7h4l1 7z' fill='%23f5c518'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -21,7 +21,7 @@
     </nav>
     <a id="join" class="join" href="#drive" hidden>יש נסיעה פתוחה עכשיו. מעבר לעמדת הנהיגה</a>
   </div>
-  <p class="phone-hint" id="phoneHint" hidden>מהטלפון, באותה רשת Wi-Fi: <span class="en" id="phoneUrl"></span></p>
+  <p class="phone-hint" id="phoneHint" hidden>מהטלפון, באותה רשת <bdi class="en" dir="ltr">Wi-Fi: <span id="phoneUrl"></span></bdi></p>
 </main>
 
 <main id="setup" class="screen page" hidden>
@@ -34,11 +34,6 @@
         <label><input type="radio" name="mode" value="real"><span>רכב אמיתי</span></label>
       </fieldset>
       <fieldset id="trackSet" class="tracks"><legend>מסלול</legend><div id="trackList"></div></fieldset>
-      <fieldset id="profileSet" class="seg" hidden>
-        <legend>צבע הלוח</legend>
-        <label><input type="radio" name="profile" value="white_board_black_dash" checked><span><i class="sw white"></i>לבן</span></label>
-        <label><input type="radio" name="profile" value="pink_board_black_dash"><span><i class="sw pink"></i>ורוד</span></label>
-      </fieldset>
     </div>
     <div class="col">
       <fieldset class="seg" id="dirSet">
@@ -135,6 +130,8 @@
       <select id="cfgSel" dir="ltr"></select>
       <p class="cfgnow">פעיל: <bdi class="en" id="cfgNow"></bdi></p>
       <button class="btn" id="soundTest" type="button">בדיקת צליל</button>
+      <span>משטח</span>
+      <p class="surface" id="surface"><i class="sw" id="surfaceSw"></i><span id="surfaceText"></span></p>
     </div>
     <dl id="advList" dir="ltr"></dl>
   </aside>
@@ -155,12 +152,28 @@
   </header>
   <div class="replay">
     <section class="player">
-      <canvas id="screen" width="854" height="480"></canvas>
+      <div class="screens">
+        <canvas id="screen" width="854" height="480"></canvas>
+        <canvas id="screen2" width="854" height="480" hidden></canvas>
+      </div>
       <p class="empty" id="playMsg" hidden></p>
       <div class="transport">
         <button class="btn go" id="playBtn" type="button">נגן</button>
         <input type="range" id="seek" min="0" max="1" step="0.1" value="0" dir="ltr" aria-label="מיקום בסרטון">
         <bdi class="num" id="playTime">0:00</bdi>
+      </div>
+      <div class="filmbar" id="syncBar" hidden>
+        <span>סנכרון הצילום מלמעלה</span>
+        <button class="btn" dir="ltr" id="syncLess" type="button" aria-label="להזיז את הצילום מלמעלה 0.2 שניות אחורה">&minus;0.2</button>
+        <bdi class="num" id="syncNow"></bdi>
+        <button class="btn" dir="ltr" id="syncMore" type="button" aria-label="להזיז את הצילום מלמעלה 0.2 שניות קדימה">+0.2</button>
+        <small id="syncNote"></small>
+      </div>
+      <div class="filmbar" id="attachBar" hidden>
+        <button class="btn" id="attachBtn" type="button">צרף וידאו מלמעלה</button>
+        <input type="file" id="attachFile" accept="video/*,.mkv" hidden>
+        <progress id="attachProgress" max="1" value="0" hidden></progress>
+        <span id="attachMsg" role="status"></span>
       </div>
     </section>
     <section class="facts">

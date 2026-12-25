@@ -20,7 +20,7 @@ from autonomous_rc.backends.video_file import VideoFileBackend
 from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import FramePacket
-from autonomous_rc.perception.lane_detector import LaneDetector
+from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.pipeline import AutonomousPipeline, PipelineRunSummary, StepResult
 from autonomous_rc.recording.race_recorder import RaceRecorder
@@ -35,7 +35,12 @@ def build_parser() -> argparse.ArgumentParser:
     src.add_argument("--dir", type=Path, help="Directory of .mp4 video files (non-recursive).")
     src.add_argument("--image", type=Path, help="Still image path (e.g., reference/images/1.jpeg).")
 
-    parser.add_argument("--profile", type=str, default=None, help="Track profile name from config.yaml.")
+    parser.add_argument(
+        "--profile",
+        type=str,
+        default=AUTO_PROFILE,
+        help="Debug only: force a track profile (default: detect the surface automatically).",
+    )
     parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Path to config.yaml.")
     parser.add_argument("--output-dir", type=Path, default=None, help="Override recorder.output_dir.")
     parser.add_argument(
@@ -185,15 +190,15 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     if args.list_profiles:
+        print(f"{AUTO_PROFILE} (default): detects the surface at runtime")
         for name in sorted(cfg.perception.profiles.keys()):
             prof = cfg.perception.profiles[name]
-            default_mark = " (default)" if name == cfg.perception.default_profile else ""
-            print(f"{name}{default_mark}: polarity={prof.polarity}, solid_filter={prof.filter_solid_borders}")
+            print(f"{name}: polarity={prof.polarity}, solid_filter={prof.filter_solid_borders}")
         return 0
 
-    profile_name = args.profile or cfg.perception.default_profile
-    if profile_name not in cfg.perception.profiles:
-        available = ", ".join(sorted(cfg.perception.profiles.keys()))
+    profile_name = args.profile
+    if profile_name != AUTO_PROFILE and profile_name not in cfg.perception.profiles:
+        available = ", ".join([AUTO_PROFILE, *sorted(cfg.perception.profiles.keys())])
         print(
             f"ERROR: Unknown profile '{profile_name}'. Available: {available}",
             file=sys.stderr,

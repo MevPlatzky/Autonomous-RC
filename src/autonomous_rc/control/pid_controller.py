@@ -12,6 +12,8 @@ from autonomous_rc.core.types import ControlCommand
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 
 _TURN_MEMORY_FRAMES = 5  # tracked frames whose median wheel defines "the turn we were in"
+_PLANT_SPEED_TAU_S = 0.32  # measured speed response of the real car
+_ERROR_PER_RAD = 0.766  # lateral_error per radian of yaw near the image centre (focal_ratio / 0.5)
 _LOST_STOP_RAMP_S = 0.3  # after the hold window the car rolls to a stop within this time
 
 
@@ -47,11 +49,65 @@ class PidSpeedController:
         self._recent_wheels: deque[float] = deque(maxlen=_TURN_MEMORY_FRAMES)
         self._lost_since: float | None = None
         self._holding_turn = False
+        self._sent: deque[tuple[float, float, float]] = deque(maxlen=200)  # (time, wheel, speed)
+        self._plant_time = float("-inf")
+        self._plant_steer = 0.0  # [-1, 1] modelled front-wheel lock
+        self._plant_speed = 0.0  # m/s
 
     @property
     def holding_turn(self) -> bool:
         """True while a lost lane is being bridged by holding the last turn (coast-hold)."""
         return self._holding_turn
+
+    def note_sent(self, command: ControlCommand) -> None:
+        """Tell the delay compensation what was really sent, e.g. after a speed cap or while paused."""
+        if self._sent:
+            self._sent[-1] = (self._sent[-1][0], command.wheel, command.speed)
+
+    def _pending_yaw(self, now: float) -> float:
+        """Yaw (rad, > 0 right) that commands already sent will still add to what the camera shows.
+
+        The newest frame shows the car as it was before the last plant_delay_s of commands took
+        effect. Without subtracting their effect the controller keeps adding steering to a turn
+        that is already on its way, overshoots, and swings from lock to lock.
+        """
+        cfg = self._cfg
+        seen = now - cfg.plant_delay_s
+        # Advance the wheel/speed model up to the moment the camera shows, dropping used commands.
+        while len(self._sent) > 1 and self._sent[1][0] <= seen:
+            start, wheel, speed = self._sent.popleft()
+            self._advance_plant(wheel, speed, self._sent[0][0] - max(start, self._plant_time))
+            self._plant_time = self._sent[0][0]
+        if not self._sent:
+            return 0.0
+        self._advance_plant(self._sent[0][1], self._sent[0][2], seen - max(self._sent[0][0], self._plant_time))
+        self._plant_time = max(self._plant_time, seen)
+        saved = self._plant_steer, self._plant_speed
+        yaw = 0.0
+        for i, (start, wheel, speed) in enumerate(self._sent):
+            end = self._sent[i + 1][0] if i + 1 < len(self._sent) else now
+            yaw += self._advance_plant(wheel, speed, end - max(start, seen))
+        self._plant_steer, self._plant_speed = saved
+        return yaw
+
+    def _advance_plant(self, wheel: float, speed: float, duration: float) -> float:
+        """Integrate the measured car model for `duration` seconds; returns the yaw change."""
+        cfg = self._cfg
+        yaw = 0.0
+        remaining = min(duration, 1.0)
+        while remaining > 1e-6:
+            dt = min(remaining, 0.04)
+            remaining -= dt
+            self._plant_steer += dt / (cfg.plant_steer_tau_s + dt) * ((wheel - 50.0) / 50.0 - self._plant_steer)
+            lock = abs(self._plant_steer)
+            target = 0.0
+            if speed > 0.0:
+                drag = cfg.plant_static_drag_mps + lock * cfg.plant_steer_drag_mps
+                target = max(0.0, speed / 100.0 * cfg.plant_speed_mps - drag)
+            self._plant_speed += dt / (_PLANT_SPEED_TAU_S + dt) * (target - self._plant_speed)
+            curvature = cfg.plant_curvature_right if self._plant_steer > 0.0 else cfg.plant_curvature_left
+            yaw += curvature * self._plant_steer * self._plant_speed * dt
+        return yaw
 
     @property
     def state(self) -> SteeringControllerState:
@@ -68,6 +124,10 @@ class PidSpeedController:
         self._recent_wheels.clear()
         self._lost_since = None
         self._holding_turn = False
+        self._sent.clear()
+        self._plant_time = float("-inf")
+        self._plant_steer = 0.0
+        self._plant_speed = 0.0
 
     def _held_turn(self) -> float:
         """Signed wheel offset of the turn being driven, or 0 when the car was going straight."""
@@ -125,6 +185,11 @@ class PidSpeedController:
 
         heading = float(lane.preview_heading) if lane.valid and math.isfinite(lane.preview_heading) else 0.0
         offset = p_term + i_term + d_term + cfg.preview_steer_gain * heading
+        if cfg.delay_comp > 0.0:
+            # A yaw of 1 rad moves the lookahead point by _ERROR_PER_RAD and the heading by 4/pi.
+            pending = cfg.delay_comp * self._pending_yaw(ts)
+            if lane.valid:
+                offset -= pending * (cfg.kp * _ERROR_PER_RAD + cfg.preview_steer_gain * 4.0 / math.pi)
         if offset < 0.0:
             # The real car turns less per wheel percent to the left (smaller mechanical stop).
             offset *= cfg.left_steer_gain
@@ -182,7 +247,11 @@ class PidSpeedController:
             scaled = demand ** cfg.speed_curve_power
             speed = cfg.max_speed - (cfg.max_speed - cfg.min_speed) * scaled
 
+        if speed > 0.0 and not lost:
+            speed += cfg.turn_throttle_boost * steer_norm
         speed = max(0.0, min(100.0, speed))
+        if cfg.delay_comp > 0.0:
+            self._sent.append((ts, wheel, speed))
         self._last_debug = ControllerDebug(
             dt=dt,
             p_term=p_term,

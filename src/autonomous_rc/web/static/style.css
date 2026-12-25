@@ -77,7 +77,6 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; color: var(--dim); }
 .seg input:focus-visible + span, .tracks input:focus-visible + span { outline: 3px solid var(--yellow); outline-offset: 2px; }
 .seg.mini span { min-height: 44px; font-size: 15px; }
 .sw { width: 16px; height: 16px; border-radius: 3px; border: 1px solid #0006; }
-.sw.white { background: var(--white); } .sw.pink { background: var(--pink); }
 #trackList { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .tracks label { cursor: pointer; }
 .tracks span { display: grid; grid-template-columns: 46px 1fr; align-items: center; gap: 0 14px; padding: 12px 14px; border: 1px solid var(--line);
@@ -173,6 +172,8 @@ input[type=range] { flex: 1; min-width: 0; height: 32px; accent-color: var(--yel
 .advtools select:disabled { opacity: .5; } .advtools .cfgnow { grid-column: 1 / 3; } .advtools .btn { padding: 0 10px; font-size: 14px; }
 .cfgnow { color: var(--dim); font-size: 14px; margin: 4px 0; } .cfgnow bdi { color: var(--ink); }
 
+.surface { grid-column: 2 / -1; display: flex; align-items: center; gap: 8px; min-height: 28px; font-weight: 600; } .surface .sw { border-color: var(--dim); flex: none; }
+
 /* ---- gallery ---- */
 .runs { list-style: none; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 24px 20px; }
 .runs a { display: block; }
@@ -180,9 +181,13 @@ input[type=range] { flex: 1; min-width: 0; height: 32px; accent-color: var(--yel
 .runs a:hover img { outline: 2px solid var(--yellow); outline-offset: 2px; }
 .runs h3 { font-size: 18px; } .runs p { color: var(--dim); font-size: 15px; }
 .replay { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 28px; align-items: start; }
-#screen { width: 100%; height: auto; display: block; background: #05070a; border-radius: 10px; }
+.screens canvas { width: 100%; height: auto; display: block; background: #05070a; border-radius: 10px; min-width: 0; }
+.replay.pair .player { grid-column: 1 / -1; } .pair .facts { grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.55fr); gap: 0 28px; }
+.pair .screens { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; } .pair .screens canvas { aspect-ratio: 16/9; object-fit: contain; }
+.filmbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 10px; color: var(--dim); font-size: 15px; }
+.filmbar bdi { color: var(--ink); min-width: 4em; text-align: center; } .filmbar .btn { font-size: 15px; } .filmbar progress { width: 160px; accent-color: var(--yellow); }
 .transport { display: flex; align-items: center; gap: 14px; margin-top: 12px; } .transport .btn { min-width: 92px; } .transport bdi { font-size: 18px; }
-.facts dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 20px; margin-bottom: 18px; } .facts dt { color: var(--dim); }
+.facts dl { display: grid; align-content: start; grid-template-columns: auto 1fr; gap: 4px 20px; margin-bottom: 18px; } .facts dt { color: var(--dim); }
 .chart { margin-bottom: 16px; direction: ltr; } .chart h4 { direction: rtl; font-size: 15px; font-weight: 600; margin-bottom: 4px; display: flex; justify-content: space-between; }
 .chart svg { width: 100%; height: 130px; display: block; cursor: crosshair; touch-action: pan-y; }
 .chart line.grid { stroke: var(--line); } .chart line.zero { stroke: #55637b; } .chart line.cur { stroke: var(--ink); }
@@ -232,7 +237,7 @@ table { width: 100%; border-collapse: collapse; font: 14px var(--num); direction
 @media (orientation: portrait) and (max-width: 760px) {
   #home { align-items: flex-end; } .hero-copy { width: 100%; } .hero-img { background-size: auto 62%, cover; background-position: 26% 0, 0 0; }
   .hero-img::after { background: linear-gradient(0deg, var(--bg) 42%, rgba(11,14,20,0) 75%); } .phone-hint { display: none; }
-  .setup, .replay { grid-template-columns: minmax(0, 1fr); } .setup-go { flex-direction: column; align-items: stretch; } .setup-go .btn { min-width: 0; }
+  .setup, .replay, .pair .screens, .pair .facts { grid-template-columns: minmax(0, 1fr); } .setup-go { flex-direction: column; align-items: stretch; } .setup-go .btn { min-width: 0; }
   .bar { flex-wrap: wrap; }
   #drive { grid-template-columns: 1fr 1fr; grid-template-rows: auto auto minmax(0, 1fr) auto auto 88px; gap: 8px; padding: 8px;
     grid-template-areas: "top top" "video video" "speed steer" "race race" "rot rot" "start estop"; }

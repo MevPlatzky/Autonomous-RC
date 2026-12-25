@@ -24,7 +24,7 @@ from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.hardware.protocol import UdpCommandClient
-from autonomous_rc.perception.lane_detector import LaneDetector
+from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 from autonomous_rc.recording.race_recorder import RaceRecorder
@@ -34,7 +34,6 @@ CAP_STEP = 5.0
 DEFAULT_CAP = 35.0
 LOST_TIMEOUT_S = 0.5
 COMMAND_TIMEOUT_S = 0.3
-TOGGLE_PROFILES = ("white_board_black_dash", "pink_board_black_dash")
 
 
 class LiveState(str, Enum):
@@ -121,6 +120,7 @@ class LiveSession:
         if self.state != LiveState.RUNNING:
             command = ControlCommand.stop()
         self.backend.send_command(command)
+        self._controller.note_sent(command)  # the cap or a pause may have changed the computed command
         return lane, command
 
     def handle_key(self, key: int) -> bool:
@@ -146,12 +146,6 @@ class LiveSession:
             self.speed_cap = min(100.0, self.speed_cap + CAP_STEP)
         elif key in (ord("-"), ord("_")):
             self.speed_cap = max(0.0, self.speed_cap - CAP_STEP)
-        elif key in (ord("m"), ord("M")):
-            current = self._detector.profile_name
-            target = TOGGLE_PROFILES[1] if current == TOGGLE_PROFILES[0] else TOGGLE_PROFILES[0]
-            self._detector.set_profile(target)
-            if self.state == LiveState.RUNNING:
-                self._pause("profile changed - SPACE to start")
         return True
 
     def _pause(self, message: str) -> None:
@@ -197,7 +191,7 @@ def draw_live_status(
     cv2.rectangle(view, (0, h - 52), (w, h), (20, 20, 20), -1)
     tag = " [DRY-RUN]" if dry_run else ""
     head = f"{session.state.value}{tag}  CAP {session.speed_cap:.0f}%  {session.message}"
-    info = f"frame->cmd {frame_to_cmd_ms:.1f} ms | frame age {age_ms:.0f} ms | SPACE X E +/- M Q"
+    info = f"frame->cmd {frame_to_cmd_ms:.1f} ms | frame age {age_ms:.0f} ms | SPACE X E +/- Q"
     cv2.putText(view, head, (10, h - 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, _STATE_COLORS[session.state], 2, cv2.LINE_AA)
     cv2.putText(view, info, (10, h - 9), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (220, 220, 220), 1, cv2.LINE_AA)
 
@@ -264,7 +258,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Drive the physical RC car autonomously. Starts PAUSED; press SPACE to move."
     )
     parser.add_argument("--config", type=Path, default=Path("config.tuned.yaml"), help="Config YAML path.")
-    parser.add_argument("--profile", default=None, help="Initial track profile (M toggles white/pink).")
+    parser.add_argument(
+        "--profile",
+        default=AUTO_PROFILE,
+        help="Debug only: force a track profile (default: detect the surface automatically).",
+    )
     parser.add_argument(
         "--max-speed-cap", type=float, default=DEFAULT_CAP, help="Initial speed cap in percent (+/- adjusts live)."
     )
@@ -316,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
                 run_name="live",
             )
             print(f"Recording to {recorder.start()}")
-        print("SPACE start/pause | X ESTOP | E re-arm | +/- speed cap | M profile | Q/ESC quit")
+        print("SPACE start/pause | X ESTOP | E re-arm | +/- speed cap | Q/ESC quit")
 
         def _show(image: np.ndarray) -> None:
             cv2.imshow(WINDOW, image)

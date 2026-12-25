@@ -1,7 +1,8 @@
 """Threaded HTTP server: static UI, JSON API, MJPEG live view and server-sent telemetry.
 
 No authentication by design (course scope). State-changing requests still need a custom header, a JSON
-body and a same-origin Origin, so another web page open in the same browser cannot drive the car.
+(or, for a film upload, binary) body and a same-origin Origin, so another web page open in the same
+browser cannot drive the car.
 """
 
 from __future__ import annotations
@@ -20,7 +21,7 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from autonomous_rc.web.gallery import Gallery, GalleryBusy
+from autonomous_rc.web.gallery import MAX_UPLOAD_BYTES, UPLOAD_CHUNK, Gallery, GalleryBusy, UploadError
 from autonomous_rc.web.session import REPO_ROOT, DriveSession, SessionError, SessionManager
 
 LOG = logging.getLogger(__name__)
@@ -37,6 +38,9 @@ _CLIENT = re.compile(r"^[A-Za-z0-9\-]{4,64}$")
 MAX_BODY = 16_384
 MAX_STREAMS = 16
 SOCKET_TIMEOUT_S = 15.0
+UPLOAD_TIMEOUT_S = 60.0  # silence, not total duration: a slow phone may take minutes
+REFUSED_DRAIN_S = 5.0
+DRIVING_DRAIN_S = 0.3  # Wi-Fi belongs to the car: enough for a short body, then cut the sender off
 EVENT_INTERVAL_S = 0.05
 
 
@@ -119,6 +123,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache)
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         self.end_headers()
         if self.command != "HEAD":
             self.wfile.write(data)
@@ -166,7 +172,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._stream(lambda: self._live(query))
         if path == "/api/runs":
             return self._json({"runs": server.gallery.list_runs()})
-        match = re.fullmatch(r"/api/runs/([^/]+)/(telemetry|thumb|play)", path)
+        match = re.fullmatch(r"/api/runs/([^/]+)/(telemetry|thumb|play|sync)", path)
         if match:
             try:
                 return self._run(match[1], match[2], query)
@@ -207,12 +213,16 @@ class Handler(BaseHTTPRequestHandler):
         if what == "thumb":
             image = gallery.thumbnail(name)
             return self._error(404, "no_image") if image is None else self._send(200, "image/jpeg", image, "max-age=600")
+        if what == "sync":
+            offset = gallery.sync_offset(name)
+            return self._error(404, "no_video") if offset is None else self._json(offset)
         try:
+            overhead = max(-3600.0, min(3600.0, float(query["overhead"]))) if "overhead" in query else None
             start = max(0.0, min(86400.0, float(query.get("t", "0"))))
             speed = max(0.25, min(4.0, float(query.get("speed", "1"))))
         except ValueError:
             return self._error(400, "bad_number")
-        frames = gallery.play(name, query.get("view", "overlay"), start, speed, query.get("still") == "1")
+        frames = gallery.play(name, query.get("view", "overlay"), start, speed, query.get("still") == "1", overhead)
         if frames is None:
             return self._error(404, "no_video")
 
@@ -279,7 +289,20 @@ class Handler(BaseHTTPRequestHandler):
             hub.remove_viewer(view)
 
     # --- POST: every state change
+    def _refusal(self, content_type: str) -> str | None:
+        """Error code for a request that did not come from this server's own page."""
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        if not host_allowed(host) or (origin is not None and origin.lower() != f"http://{host}".lower()):
+            return "bad_origin"
+        if not _CLIENT.match(self.headers.get(CLIENT_HEADER, "")) or self.headers.get_content_type() != content_type:
+            return "bad_client"
+        return None
+
     def do_POST(self) -> None:
+        upload = re.fullmatch(r"/api/runs/([^/]+)/overhead", unquote(urlsplit(self.path).path))
+        if upload:
+            return self._upload_overhead(upload[1])
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
@@ -288,13 +311,10 @@ class Handler(BaseHTTPRequestHandler):
             self.close_connection = True
             return self._error(413, "bad_length")
         raw = self.rfile.read(length)
-        host = self.headers.get("Host", "")
-        origin = self.headers.get("Origin")
-        client = self.headers.get(CLIENT_HEADER, "")
-        if not host_allowed(host) or (origin is not None and origin.lower() != f"http://{host}".lower()):
-            return self._error(403, "bad_origin")
-        if not _CLIENT.match(client) or self.headers.get_content_type() != "application/json":
-            return self._error(403, "bad_client")
+        refused = self._refusal("application/json")
+        if refused is not None:
+            return self._error(403, refused)
+        client = self.headers[CLIENT_HEADER]
         path = urlsplit(self.path).path
         manager = self.server.manager
         session = manager.current
@@ -327,6 +347,49 @@ class Handler(BaseHTTPRequestHandler):
             return self._error(404, "not_found")
         except SessionError as exc:
             return self._error(exc.status, exc.code)
+
+    def _upload_overhead(self, name: str) -> None:
+        """Raw file body. Everything is checked before the first byte is read."""
+        self.close_connection = True
+        left, drain_s = 0, REFUSED_DRAIN_S
+
+        def read(size: int) -> bytes:
+            nonlocal left
+            data = self.rfile.read1(size)
+            left -= len(data)
+            return data
+
+        try:
+            refused = self._refusal("application/octet-stream")
+            if refused is not None:
+                raise UploadError(refused, 403)
+            length = self.headers.get("Content-Length", "")
+            if not re.fullmatch(r"[0-9]{1,18}", length):
+                raise UploadError("length_required", 411)
+            left = int(length)
+            self.connection.settimeout(UPLOAD_TIMEOUT_S)
+            ext = parse_qs(urlsplit(self.path).query).get("ext", [""])[-1]
+            file = self.server.gallery.attach_overhead(name, ext, left, read)
+            return self._json({"ok": True, "file": file}, 201)
+        except UploadError as exc:
+            self._error(exc.status, exc.code)
+        except GalleryBusy:
+            drain_s = DRIVING_DRAIN_S
+            self._error(503, "car_is_driving")
+        except (ConnectionError, TimeoutError):
+            return  # the phone is gone; the temporary file already is, too
+        except OSError as exc:
+            LOG.warning("saving the overhead film failed: %s", exc)
+            self._error(500, "upload_failed")
+        # Closing with unread input resets the connection, and the browser would never see the reason.
+        if 0 < left <= MAX_UPLOAD_BYTES:
+            self.connection.settimeout(1.0)
+            end = time.monotonic() + drain_s
+            try:
+                while left > 0 and time.monotonic() < end and read(min(left, UPLOAD_CHUNK)):
+                    pass
+            except OSError:
+                pass
 
     @staticmethod
     def _require(session: DriveSession | None) -> DriveSession:
