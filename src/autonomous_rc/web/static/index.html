@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0e14">
+<title>RC עצמאי</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230b0e14'/%3E%3Cpath d='M10 27 14 5h4l-1 6h-3zM13 27l1-7h4l1 7z' fill='%23f5c518'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<main id="home" class="screen">
+  <div class="hero-img" aria-hidden="true"></div>
+  <div class="hero-copy">
+    <h1>הרכב נוהג לבד.</h1>
+    <p>המצלמה רואה את הקו, התוכנה מחליטה, ההגה פונה. לכם נשאר ללחוץ <b class="en">START</b>.</p>
+    <nav class="choices">
+      <a class="choice primary" href="#setup"><strong>נסיעה חדשה</strong><span>סימולטור או הרכב האמיתי</span></a>
+      <a class="choice" href="#runs"><strong>נסיעות קודמות</strong><span>צפייה בהקלטות, מהירות והיגוי</span></a>
+    </nav>
+    <a id="join" class="join" href="#drive" hidden>יש נסיעה פתוחה עכשיו. מעבר לעמדת הנהיגה</a>
+  </div>
+  <p class="phone-hint" id="phoneHint" hidden>מהטלפון, באותה רשת Wi-Fi: <span class="en" id="phoneUrl"></span></p>
+</main>
+
+<main id="setup" class="screen page" hidden>
+  <header class="bar"><a class="btn ghost" href="#home">חזרה</a><h2>נסיעה חדשה</h2></header>
+  <form id="setupForm" class="setup">
+    <div class="col">
+      <fieldset class="seg" id="modeSeg">
+        <legend>במה נוהגים</legend>
+        <label><input type="radio" name="mode" value="sim" checked><span>סימולטור</span></label>
+        <label><input type="radio" name="mode" value="real"><span>רכב אמיתי</span></label>
+      </fieldset>
+      <fieldset id="trackSet" class="tracks"><legend>מסלול</legend><div id="trackList"></div></fieldset>
+      <fieldset id="profileSet" class="seg" hidden>
+        <legend>צבע הלוח</legend>
+        <label><input type="radio" name="profile" value="white_board_black_dash" checked><span><i class="sw white"></i>לבן</span></label>
+        <label><input type="radio" name="profile" value="pink_board_black_dash"><span><i class="sw pink"></i>ורוד</span></label>
+      </fieldset>
+    </div>
+    <div class="col">
+      <fieldset class="seg" id="dirSet">
+        <legend>כיוון</legend>
+        <label><input type="radio" name="direction" value="cw" checked><span><b class="en">CW</b> עם השעון</span></label>
+        <label><input type="radio" name="direction" value="ccw"><span><b class="en">CCW</b> נגד השעון</span></label>
+      </fieldset>
+      <fieldset class="cap">
+        <legend>מהירות מרבית בהתחלה</legend>
+        <div class="caprow"><input type="range" id="cap" min="10" max="100" step="5" value="100" aria-label="מהירות מרבית"><output id="capOut" class="num">100%</output></div>
+        <p class="hint" id="capHint"></p>
+      </fieldset>
+      <label class="check"><input type="checkbox" id="autoStop" checked><span>לעצור לבד אחרי 60 שניות</span></label>
+      <label class="check"><input type="checkbox" id="record" checked><span>להקליט את הנסיעה</span></label>
+      <label class="check" id="resumeRow" hidden><input type="checkbox" id="autoResume"><span>אם הקו אבד וחזר, להמשיך לנסוע לבד</span></label>
+      <p class="warn" id="realWarn" hidden>המחשב צריך להיות מחובר ל-Wi-Fi של הרכב. הרכב לא יזוז עד שתלחצו <b class="en">START</b>.</p>
+    </div>
+    <div class="setup-go">
+      <button class="btn go" type="submit">לעמדת הנהיגה <kbd class="en">SPACE</kbd></button>
+      <p class="err" id="setupErr" role="alert"></p>
+    </div>
+  </form>
+</main>
+
+<main id="drive" class="screen" hidden>
+  <header class="topbar">
+    <a class="btn ghost" id="homeBtn" href="#home">יציאה</a>
+    <div class="status" id="status" data-s="connecting" role="status"><i></i><span id="statusText">מתחבר</span></div>
+    <span class="chip" id="trackChip"></span>
+    <span class="chip rec" id="recChip" hidden>מקליט</span>
+    <span class="grow"></span>
+    <span class="chip link" id="link"><i></i><bdi id="fps" class="num">0 FPS</bdi></span>
+    <button class="btn ghost" id="viewBtn" type="button" aria-pressed="true">סימונים</button>
+    <button class="btn ghost" id="muteBtn" type="button" aria-pressed="false">MUTE</button>
+    <button class="btn ghost" id="advBtn" type="button" aria-expanded="false" aria-controls="adv">מצב מתקדם</button>
+  </header>
+
+  <section class="video" aria-label="מצלמת הרכב">
+    <img id="live" alt="" hidden>
+    <div class="veil" id="veil">
+      <p id="veilText"></p>
+      <button class="btn go big" id="veilBtn" type="button"></button>
+      <p class="veil-sub" id="veilSub"></p>
+    </div>
+    <p class="toast" id="toast" role="alert" hidden></p>
+  </section>
+
+  <section class="speed" aria-label="מהירות">
+    <div class="label">מהירות <small>פקודה, לא מדידה</small></div>
+    <div class="digits num"><span id="speed">0</span><small>%</small></div>
+    <div class="leds" id="leds" aria-hidden="true"></div>
+    <div class="capctl">
+      <button class="btn" id="slower" type="button" aria-label="להוריד מהירות מרבית">&minus;</button>
+      <div class="capnow"><small>מרבית</small><b class="num" id="capNow">0%</b></div>
+      <button class="btn" id="faster" type="button" aria-label="להעלות מהירות מרבית">+</button>
+    </div>
+  </section>
+
+  <section class="steer" aria-label="היגוי">
+    <svg id="car" viewBox="-100 -112 200 172" aria-hidden="true">
+      <path id="arcL" class="arc edge"/><path id="arcR" class="arc edge"/><path id="arcC" class="arc mid"/>
+      <g class="axles"><rect x="-27" y="29" width="54" height="4"/><rect x="-27" y="-23" width="54" height="4"/></g>
+      <rect class="tyre" x="-32" y="19" width="11" height="24" rx="3"/><rect class="tyre" x="21" y="19" width="11" height="24" rx="3"/>
+      <g id="wl"><rect class="tyre front" x="-5.5" y="-12" width="11" height="24" rx="3"/></g>
+      <g id="wr"><rect class="tyre front" x="-5.5" y="-12" width="11" height="24" rx="3"/></g>
+      <path class="body" d="M-17-40Q0-49 17-40L22-26V44Q22 52 13 52H-13Q-22 52-22 44V-26Z"/>
+      <path class="glass" d="M-16-16Q0-23 16-16L13-4H-13ZM-13 36H13L15 44H-15Z"/>
+      <path class="lamp" d="M-17-39-8-43-10-37-18-33ZM17-39 8-43 10-37 18-33Z"/>
+      <rect class="cam" x="-10" y="0" width="20" height="29" rx="3"/><circle class="lens" cx="0" cy="1" r="6"/>
+    </svg>
+    <div class="lr num" id="lr"><span id="lrSide"></span><span id="lrVal">0%</span></div>
+    <div class="steerbar" aria-hidden="true"><i id="steerFill"></i></div>
+  </section>
+
+  <section class="race" aria-label="מרוץ">
+    <div class="clock num"><span id="clock">60.0</span></div>
+    <div class="dashes" id="dashes" aria-hidden="true"></div>
+    <div class="laps"><small class="en">LAP</small><b class="num" id="laps">0</b></div>
+    <div class="laptimes"><bdi class="num" id="lapNow"></bdi><bdi class="num" id="lapLast"></bdi></div>
+    <button class="btn" id="lapBtn" type="button" hidden>LAP</button>
+    <button class="btn ghost" id="newRace" type="button">מרוץ חדש</button>
+  </section>
+
+  <button class="btn go" id="startBtn" type="button"><span>START</span><kbd>SPACE</kbd></button>
+  <button class="btn stop" id="estopBtn" type="button"><span>ESTOP</span><kbd>X</kbd></button>
+  <p class="rotate">כדאי לסובב את הטלפון לרוחב</p>
+
+  <aside id="adv" class="drawer" hidden aria-label="מצב מתקדם">
+    <header><h3>מצב מתקדם</h3><button class="btn ghost" id="advClose" type="button">סגירה</button></header>
+    <dl id="advList" dir="ltr"></dl>
+  </aside>
+</main>
+
+<main id="runs" class="screen page" hidden>
+  <header class="bar"><a class="btn ghost" href="#home">חזרה</a><h2>נסיעות קודמות</h2></header>
+  <p class="empty" id="runsMsg"></p>
+  <ul id="runList" class="runs"></ul>
+</main>
+
+<main id="run" class="screen page" hidden>
+  <header class="bar"><a class="btn ghost" href="#runs">חזרה</a><h2 id="runTitle"></h2><span class="grow"></span>
+    <div class="seg mini" id="viewSeg">
+      <label><input type="radio" name="rview" value="overlay"><span>עם סימונים</span></label>
+      <label><input type="radio" name="rview" value="original"><span>מקורי</span></label>
+    </div>
+  </header>
+  <div class="replay">
+    <section class="player">
+      <canvas id="screen" width="854" height="480"></canvas>
+      <p class="empty" id="playMsg" hidden></p>
+      <div class="transport">
+        <button class="btn go" id="playBtn" type="button">נגן</button>
+        <input type="range" id="seek" min="0" max="1" step="0.1" value="0" dir="ltr" aria-label="מיקום בסרטון">
+        <bdi class="num" id="playTime">0:00</bdi>
+      </div>
+    </section>
+    <section class="facts">
+      <dl id="runFacts"></dl>
+      <div id="charts"></div>
+      <details id="tableBox"><summary>הנתונים כטבלה</summary><div class="tablewrap"><table id="runTable"></table></div></details>
+    </section>
+  </div>
+</main>
+
+<script src="/static/sound.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

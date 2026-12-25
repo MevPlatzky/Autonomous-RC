@@ -1,0 +1,668 @@
+"""One driving session: a control thread around scripts/run_live.py's LiveSession state machine.
+
+Threads
+-------
+control thread : read -> detect -> PID -> send_command -> publish. The only owner of LiveSession.
+HTTP threads   : submit() small requests, beat() heartbeats, estop(). estop() is never queued: it
+                 stops the backend directly and the control thread only mirrors the state afterwards.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass, field
+import importlib.util
+import logging
+from pathlib import Path
+import sys
+import threading
+import time
+from types import ModuleType
+from typing import Any
+
+from autonomous_rc.config import AppConfig, load_config
+from autonomous_rc.control.pid_controller import PidSpeedController
+from autonomous_rc.core.types import ControlCommand, FramePacket
+from autonomous_rc.perception.lane_detector import LaneDetector
+from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
+from autonomous_rc.simulation import build_track, list_available_tracks
+from autonomous_rc.web.publisher import ViewFrame, ViewPublisher
+from autonomous_rc.web.sim_live import SimulatorLiveBackend
+
+LOG = logging.getLogger(__name__)
+REPO_ROOT = Path(__file__).resolve().parents[3]
+RACE_SECONDS = 60.0
+REAL_DEADMAN_S = 2.0
+SIM_DEADMAN_S = 10.0  # no safety role: only stops a forgotten simulation from burning CPU
+RECORD_TAIL_S = 1.5  # keep filming briefly after a stop, to see why the lane was lost
+PROFILES = ("white_board_black_dash", "pink_board_black_dash")
+ACTIONS = ("start", "pause", "rearm", "faster", "slower", "lap", "new_race")
+_KEY = {"rearm": ord("e"), "faster": ord("+"), "slower": ord("-")}
+
+
+class SessionError(Exception):
+    """Request refused. The code is translated to Hebrew by the UI."""
+
+    def __init__(self, code: str, status: int = 409) -> None:
+        super().__init__(code)
+        self.code = code
+        self.status = status
+
+
+def load_run_live() -> ModuleType:
+    """Import scripts/run_live.py so the browser and the CLI share one set of safety rules."""
+    name = "autonomous_rc_run_live"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, REPO_ROOT / "scripts" / "run_live.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    try:
+        spec.loader.exec_module(module)
+    except BaseException:
+        del sys.modules[name]
+        raise
+    return module
+
+
+def default_config_path(root: Path = REPO_ROOT) -> Path:
+    night = root / "config.night.yaml"
+    return night if night.is_file() else root / "config.tuned.yaml"
+
+
+@dataclass(frozen=True)
+class SessionOptions:
+    mode: str  # "sim" | "real"
+    track: str = ""
+    direction: str = "cw"
+    profile: str = PROFILES[0]
+    speed_cap: float = 35.0
+    auto_stop: bool = True
+    record: bool = True
+    pause_on_lost: bool = True
+
+
+@dataclass
+class _Request:
+    action: str
+    client: str
+    done: threading.Event = field(default_factory=threading.Event)
+    error: str | None = None
+
+
+@dataclass
+class _Race:
+    active: bool = False
+    finished: bool = False
+    elapsed: float = 0.0
+    lap_started: float = 0.0
+    laps: int = 0
+    lap_times: list[float] = field(default_factory=list)
+    progress: float = 0.0
+    off_track: int = 0
+    shortcuts: int = 0
+    recorded_s: float = 0.0
+    tail_s: float = 0.0
+
+
+class DriveSession:
+    """Runs LiveSession in its own thread and exposes thread-safe requests and snapshots."""
+
+    def __init__(
+        self,
+        options: SessionOptions,
+        cfg: AppConfig,
+        build_live: Callable[[], Any],
+        *,
+        owner: str,
+        runs_dir: Path,
+        config_name: str = "",
+        deadman_s: float | None = None,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.options = options
+        self.owner = owner
+        self._cfg = cfg
+        self._build_live = build_live
+        self._config_name = config_name
+        self._deadman_s = deadman_s if deadman_s is not None else (
+            REAL_DEADMAN_S if options.mode == "real" else SIM_DEADMAN_S
+        )
+        self._clock = clock
+        self._lock = threading.Lock()  # guards _requests and owner only
+        self._requests: deque[_Request] = deque()
+        self._stop = threading.Event()
+        self._estop = threading.Event()
+        self._beat = clock()
+        self._live: Any = None
+        self._phase = "connecting"
+        self._error: str | None = None
+        self._reason = "ready"
+        self._race = _Race()
+        self._fps = 0.0
+        self._last_step = float("-inf")
+        self._detect_ms = 0.0
+        self._lane: LaneEstimate | None = None
+        self._command = ControlCommand.stop()
+        self._seq = 0
+        self.publisher = ViewPublisher(cfg, runs_dir)
+        self._snapshot = self._build_snapshot()
+        self._thread = threading.Thread(target=self._run, name="drive-control", daemon=True)
+
+    # ------------------------------------------------------------------ any thread
+    def start_thread(self) -> None:
+        self._thread.start()
+
+    @property
+    def alive(self) -> bool:
+        return self._thread.is_alive()
+
+    def snapshot(self) -> dict[str, Any]:
+        snap = self._snapshot
+        if self._estop.is_set() and snap["phase"] == "open":  # show it before the control thread confirms
+            snap = {**snap, "status": "estop", "state": "ESTOP", "speed": 0.0}
+        return snap
+
+    def beat(self, client: str) -> bool:
+        """Heartbeat. Only the controlling browser keeps the car alive."""
+        if client != self.owner:
+            return False
+        self._beat = self._clock()
+        return True
+
+    def estop(self) -> None:
+        """Stop now, from any thread and any state, without waiting for the control loop."""
+        self._estop.set()
+        with self._lock:
+            pending = list(self._requests)
+            self._requests.clear()
+        for req in pending:
+            req.error = "estop"
+            req.done.set()
+        live = self._live
+        if live is not None:
+            live.backend.emergency_stop()
+
+    def submit(self, action: str, client: str, timeout: float = 2.0) -> None:
+        if action not in ACTIONS:
+            raise SessionError("bad_action", 400)
+        snap = self.snapshot()
+        if snap["phase"] != "open":
+            raise SessionError("not_connected")
+        # Anyone may stop the car; only the controlling browser may do more while it is moving.
+        if action != "pause" and snap["state"] == "RUNNING" and client != self.owner:
+            raise SessionError("not_owner")
+        req = _Request(action, client)
+        with self._lock:
+            if self._estop.is_set():
+                raise SessionError("estop")
+            self._requests.append(req)
+        if not req.done.wait(timeout):
+            req.error = "expired"  # the control thread skips it, so a late START can never fire
+            raise SessionError("busy", 503)
+        if req.error is not None:
+            raise SessionError(req.error)
+
+    def close(self, wait_s: float = 1.5) -> None:
+        self._stop.set()
+        self._thread.join(wait_s)
+
+    def join(self, timeout: float) -> None:
+        self._thread.join(timeout)
+
+    # ------------------------------------------------------------------ control thread
+    def _run(self) -> None:
+        live: Any = None
+        final = "closed"
+        try:
+            live = self._build_live()
+            self._live = live
+            if not self._stop.is_set():
+                live.open()
+                self._phase = "open"
+                self._loop(live)
+        except ConnectionError as exc:
+            final, self._error = "unreachable", str(exc)
+        except Exception as exc:
+            LOG.exception("control loop failed")
+            final, self._error = "error", f"{type(exc).__name__}: {exc}"
+        finally:
+            if live is not None:
+                try:
+                    live.close()  # stop burst before anything else
+                except Exception:
+                    LOG.exception("closing the backend failed")
+            self._phase = final
+            self._command = ControlCommand.stop()
+            self._finish_recording()
+            self.publisher.close()
+            self._refresh()
+
+    def _loop(self, live: Any) -> None:
+        last_backend, last_idx, last_ts = live.backend, -1, None
+        while not self._stop.is_set():
+            self._serve_requests(live)
+            self._mirror_estop(live)
+            if live.backend is not last_backend:  # reconnected: frame numbering restarted
+                last_backend, last_idx, last_ts = live.backend, -1, None
+
+            running = live.state.value == "RUNNING"
+            if running and self._clock() - self._beat > self._deadman_s:
+                live.handle_key(ord(" "))
+                self._reason = "deadman"
+
+            if live.poll_fault():
+                self._reason = "fault"
+                self._command = ControlCommand.stop()
+                self._refresh()
+                time.sleep(0.02)
+                continue
+            packet = live.backend.wait_for_new_frame(last_idx, timeout_s=0.02)
+            self._mirror_estop(live)
+            if packet is None:
+                self._refresh()
+                continue
+            last_idx = packet.frame_idx
+            running = live.state.value == "RUNNING"
+
+            t0 = time.perf_counter()
+            lane, command = live.process(packet)  # detect -> PID -> send_command
+            self._detect_ms = (time.perf_counter() - t0) * 1000.0
+
+            dt = 0.0 if last_ts is None else max(0.0, min(0.5, packet.timestamp - last_ts))
+            last_ts = packet.timestamp
+            self._measure_fps()
+            self._lane, self._command = lane, command
+            if running and live.state.value == "PAUSED":
+                self._reason = "lost"
+            elif self._reason == "lost" and lane.status == TrackingStatus.TRACKING:
+                self._reason = "lost_found"
+            self._advance_race(live, running, dt)
+            self._publish(packet, lane, command, running, dt)
+            self._refresh()
+
+    def _measure_fps(self) -> None:
+        """Wall-clock loop rate (simulated timestamps would always look perfect)."""
+        now = self._clock()
+        gap, self._last_step = now - self._last_step, now
+        if 0.0 < gap < 1.0:
+            self._fps = 1.0 / gap if self._fps == 0.0 else 1.0 / (0.95 / self._fps + 0.05 * gap)
+
+    def _mirror_estop(self, live: Any) -> None:
+        if not self._estop.is_set():
+            return
+        self._estop.clear()
+        if live.state.value != "FAULT":
+            if getattr(live.backend, "is_estopped", False):
+                live.state = type(live.state)("ESTOP")
+            else:
+                live.handle_key(ord("x"))
+            self._reason = "estop"
+        self._command = ControlCommand.stop()
+        self._refresh()
+
+    def _serve_requests(self, live: Any) -> None:
+        while True:
+            with self._lock:
+                if not self._requests:
+                    return
+                req = self._requests.popleft()
+            if req.error is None:
+                try:
+                    req.error = self._apply(live, req)
+                except Exception as exc:
+                    req.error = "failed"
+                    LOG.exception("request %s failed: %s", req.action, exc)
+                    raise
+                finally:
+                    self._refresh()
+                    req.done.set()
+
+    def _apply(self, live: Any, req: _Request) -> str | None:
+        state = live.state.value
+        if req.action == "start":
+            if state == "RUNNING":
+                return None
+            if state != "PAUSED":
+                return "rearm_first"
+            if self._race.finished:
+                self._reset_race(live)
+            self.owner = req.client
+            self._beat = self._clock()
+            live.handle_key(ord(" "))
+            self._reason = "running"
+            if not self._race.active:
+                self._race.active = True
+                self._start_recording(live)
+        elif req.action == "pause":
+            if state == "RUNNING":
+                live.handle_key(ord(" "))
+                self._reason = "ready"
+        elif req.action == "rearm":
+            if state not in ("ESTOP", "FAULT"):
+                return None
+            live.handle_key(_KEY["rearm"])
+            if live.state.value != "PAUSED":
+                return "rearm_failed"
+            self._reason = "ready"
+            if state == "FAULT" and self.options.mode == "sim":
+                self._reset_race(live, restart=False)  # a new backend is already on the start line
+        elif req.action == "new_race":
+            if state != "PAUSED":
+                return "stop_first"
+            self._reset_race(live)
+            self._reason = "ready"
+        elif req.action == "lap":
+            if self.options.mode != "real" or state != "RUNNING":
+                return "lap_unavailable"
+            self._complete_lap()
+        else:
+            live.handle_key(_KEY[req.action])
+        return None
+
+    # --- race clock, laps, recording (display only: nothing here feeds the pipeline)
+    def _reset_race(self, live: Any, *, restart: bool = True) -> None:
+        self._finish_recording()
+        self._race = _Race()
+        if restart and hasattr(live.backend, "restart"):
+            live.backend.restart()
+
+    def _complete_lap(self) -> None:
+        race = self._race
+        race.laps += 1
+        race.lap_times.append(round(race.elapsed - race.lap_started, 2))
+        race.lap_started = race.elapsed
+
+    def _advance_race(self, live: Any, running: bool, dt: float) -> None:
+        race = self._race
+        if not running:
+            return
+        race.elapsed += dt
+        truth_fn = getattr(live.backend, "ground_truth", None)
+        if truth_fn is not None:
+            truth = truth_fn()
+            while race.laps < truth.laps:
+                self._complete_lap()
+            race.progress = max(0.0, truth.progress_laps - truth.laps)
+            race.off_track, race.shortcuts = truth.off_track_count, truth.shortcut_events
+        if self.options.auto_stop and race.elapsed >= RACE_SECONDS and live.state.value == "RUNNING":
+            live.handle_key(ord(" "))
+            race.finished = True
+            self._reason = "finish"
+
+    def _run_name(self) -> str:
+        o = self.options
+        return f"sim_{o.track}_{o.direction}" if o.mode == "sim" else "live"
+
+    def _start_recording(self, live: Any) -> None:
+        if self.options.record:
+            self.publisher.begin_recording(self._run_name(), live.backend.get_metadata())
+
+    def _publish(
+        self, packet: FramePacket, lane: LaneEstimate, command: ControlCommand, running: bool, dt: float
+    ) -> None:
+        race = self._race
+        record_time = None
+        if race.active and self.options.record:
+            race.tail_s = 0.0 if running else race.tail_s + dt
+            if race.tail_s <= RECORD_TAIL_S:
+                record_time = race.recorded_s
+                race.recorded_s += max(dt, 1e-3)
+            elif race.finished:
+                self._finish_recording()
+        self.publisher.publish(ViewFrame(packet, lane, command, self._fps, record_time))
+
+    def _finish_recording(self) -> None:
+        race = self._race
+        if not race.active:
+            return
+        race.active = False
+        o = self.options
+        self.publisher.end_recording(
+            {
+                "mode": o.mode,
+                "track": o.track if o.mode == "sim" else None,
+                "direction": o.direction,
+                "profile": o.profile,
+                "config": self._config_name,
+                "drive_seconds": round(race.elapsed, 2),
+                "laps": race.laps if o.mode == "sim" or race.laps else None,
+                "lap_source": "simulator" if o.mode == "sim" else "manual",
+                "lap_times": race.lap_times,
+                "off_track": race.off_track if o.mode == "sim" else None,
+                "shortcuts": race.shortcuts if o.mode == "sim" else None,
+            }
+        )
+
+    # --- snapshot
+    def _status(self, state: str) -> str:
+        if self._phase != "open":
+            return {"connecting": "connecting"}.get(self._phase, "disconnected")
+        if state == "ESTOP":
+            return "estop"
+        if state == "FAULT":
+            return "disconnected"
+        if state == "PAUSED":
+            return "lost" if self._reason == "lost" else "ready"
+        if getattr(getattr(self._live, "_controller", None), "holding_turn", False) is True:
+            return "holding"
+        if self._lane is not None and self._lane.status == TrackingStatus.LOST:
+            return "lost"
+        return "tracking"
+
+    def _refresh(self) -> None:
+        self._snapshot = self._build_snapshot()
+
+    def _build_snapshot(self) -> dict[str, Any]:
+        self._seq += 1
+        live, race, o, lane, cmd = self._live, self._race, self.options, self._lane, self._command
+        state = live.state.value if live is not None else "PAUSED"
+        backend = live.backend if live is not None else None
+        adv: dict[str, Any] = {
+            "config": self._config_name,
+            "profile": o.profile,
+            "detect_ms": round(self._detect_ms, 1),
+            "kp": self._cfg.control.kp,
+            "ki": self._cfg.control.ki,
+            "kd": self._cfg.control.kd,
+            "message": getattr(live, "message", ""),
+            "record_dropped": self.publisher.dropped,
+            "record_error": self.publisher.recording_error,
+        }
+        if backend is not None and self._phase == "open":
+            age = backend.frame_age_ms()
+            adv["frame_age_ms"] = round(min(age, 99999.0), 0)
+            raw = getattr(backend, "last_raw_command", None)
+            if raw is not None:
+                adv["bytes"] = [raw.steering, raw.throttle]
+            if hasattr(backend, "get_battery_status"):
+                adv["battery"] = backend.get_battery_status().value
+        if lane is not None:
+            adv.update(
+                lane=lane.status.value,
+                lateral_error=round(lane.lateral_error, 3),
+                curvature=round(lane.curvature, 3),
+                confidence=round(lane.confidence, 2),
+                preview_turn=round(lane.preview_turn, 2),
+                edge_bias=round(lane.edge_bias, 3),
+            )
+        sim = o.mode == "sim"
+        return {
+            "seq": self._seq,
+            "phase": self._phase,
+            "state": state,
+            "status": self._status(state),
+            "reason": self._reason,
+            "error": self._error if self._phase != "open" else getattr(backend, "fault_reason", None),
+            "mode": o.mode,
+            "track": o.track,
+            "direction": o.direction,
+            "profile": o.profile,
+            "owner": self.owner,
+            "wheel": round(cmd.wheel, 1),
+            "steer": round((cmd.wheel - 50.0) * 2.0, 1),
+            "speed": round(cmd.speed, 1),
+            "cap": live.speed_cap if live is not None else o.speed_cap,
+            "fps": round(self._fps, 1),
+            "recording": self.publisher.recording,
+            "race": {
+                "elapsed": round(race.elapsed, 2),
+                "limit": RACE_SECONDS,
+                "auto_stop": o.auto_stop,
+                "finished": race.finished,
+                "laps": race.laps,
+                "lap_times": list(race.lap_times),
+                "lap_elapsed": round(race.elapsed - race.lap_started, 2),
+                "lap_source": "simulator" if sim else "manual",
+                "progress": round(race.progress, 3) if sim else None,
+                "off_track": race.off_track if sim else None,
+                "shortcuts": race.shortcuts if sim else None,
+            },
+            "adv": adv,
+        }
+
+
+class SessionManager:
+    """At most one session at a time, built from validated browser options."""
+
+    def __init__(
+        self,
+        config_path: Path | None = None,
+        *,
+        runs_dir: Path | None = None,
+        dry_run: bool = False,
+        real_backend_factory: Callable[[AppConfig], Any] | None = None,
+    ) -> None:
+        self._config_path = config_path
+        self.dry_run = dry_run
+        self.runs_dir = runs_dir if runs_dir is not None else REPO_ROOT / "runs"
+        self._real_backend_factory = real_backend_factory
+        self._lock = threading.Lock()
+        self._current: DriveSession | None = None
+        self._closing: list[DriveSession] = []
+
+    @property
+    def config_path(self) -> Path:
+        return self._config_path or default_config_path()
+
+    @property
+    def current(self) -> DriveSession | None:
+        return self._current
+
+    def tracks(self) -> list[dict[str, Any]]:
+        manifest = REPO_ROOT / "sim_tracks.yaml"
+        return [
+            {
+                "name": e.name,
+                "width_cm": e.width_cm,
+                "height_cm": e.height_cm,
+                "color": "pink" if "pink" in e.profile else "white",
+                "available": bool(e.image_path) and (REPO_ROOT / str(e.image_path)).is_file(),
+            }
+            for e in list_available_tracks(manifest)
+            if e.primary and not e.synthetic
+        ]
+
+    def create(self, body: dict[str, Any], client: str) -> DriveSession:
+        options = self._parse(body)
+        try:
+            cfg = load_config(self.config_path)
+        except (OSError, ValueError) as exc:
+            raise SessionError(f"config: {exc}", 500) from exc
+        with self._lock:
+            if self._current is not None and self._current.alive:
+                raise SessionError("session_active")
+            self._closing = [s for s in self._closing if s.alive]
+            if self._closing:  # e.g. a camera connection attempt that has not returned yet
+                raise SessionError("still_closing")
+            session = DriveSession(
+                options,
+                cfg,
+                lambda: self._build_live(options, cfg),
+                owner=client,
+                runs_dir=self.runs_dir,
+                config_name=self.config_path.name,
+            )
+            self._current = session
+            session.start_thread()
+            return session
+
+    def close(self, wait_s: float = 1.5) -> None:
+        with self._lock:
+            session, self._current = self._current, None
+            if session is not None:
+                self._closing.append(session)
+        if session is not None:
+            session.close(wait_s)
+
+    def shutdown(self) -> None:
+        """Stop burst first, then let the recorder finish its files."""
+        self.close(wait_s=4.0)
+        for session in self._closing:
+            session.join(2.0)
+            session.publisher.close()
+            session.publisher.join(10.0)
+
+    def _parse(self, body: dict[str, Any]) -> SessionOptions:
+        mode = body.get("mode")
+        if mode not in ("sim", "real"):
+            raise SessionError("bad_mode", 400)
+        direction = body.get("direction", "cw")
+        if direction not in ("cw", "ccw"):
+            raise SessionError("bad_direction", 400)
+        cap = body.get("speed_cap", 35.0)
+        if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0.0 <= cap <= 100.0:
+            raise SessionError("bad_speed_cap", 400)
+        track, profile = "", body.get("profile", PROFILES[0])
+        if mode == "sim":
+            known = {t["name"]: t for t in self.tracks()}
+            track = body.get("track", "")
+            if not isinstance(track, str) or track not in known:
+                raise SessionError("bad_track", 400)
+            if not known[track]["available"]:
+                raise SessionError("track_missing", 400)
+            profile = PROFILES[1] if known[track]["color"] == "pink" else PROFILES[0]
+        elif profile not in PROFILES:
+            raise SessionError("bad_profile", 400)
+        return SessionOptions(
+            mode=mode,
+            track=track,
+            direction=direction,
+            profile=profile,
+            speed_cap=float(cap),
+            auto_stop=body.get("auto_stop", True) is not False,
+            record=body.get("record", True) is not False,
+            pause_on_lost=body.get("pause_on_lost", True) is not False,
+        )
+
+    def _build_live(self, options: SessionOptions, cfg: AppConfig) -> Any:
+        run_live = load_run_live()
+        if options.mode == "sim":
+            world = build_track(
+                options.track,
+                direction=options.direction,
+                manifest_path=REPO_ROOT / "sim_tracks.yaml",
+                save_previews=False,
+            )
+
+            def factory() -> Any:
+                return SimulatorLiveBackend(cfg, world)
+        elif self._real_backend_factory is not None:
+            custom = self._real_backend_factory
+
+            def factory() -> Any:
+                return custom(cfg)
+        else:
+
+            def factory() -> Any:
+                return run_live._make_backend(cfg, self.dry_run)
+
+        return run_live.LiveSession(
+            factory,
+            LaneDetector(cfg.perception, profile_name=options.profile),
+            PidSpeedController(cfg.control),
+            speed_cap=options.speed_cap,
+            pause_on_lost=options.pause_on_lost and options.mode == "real",
+        )

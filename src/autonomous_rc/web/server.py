@@ -1,0 +1,317 @@
+"""Threaded HTTP server: static UI, JSON API, MJPEG live view and server-sent telemetry.
+
+No authentication by design (course scope). State-changing requests still need a custom header, a JSON
+body and a same-origin Origin, so another web page open in the same browser cannot drive the car.
+"""
+
+from __future__ import annotations
+
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import ipaddress
+import json
+import logging
+from pathlib import Path
+import re
+import socket
+import socketserver
+import sys
+import threading
+import time
+from typing import Any
+from urllib.parse import parse_qs, unquote, urlsplit
+
+from autonomous_rc.web.gallery import Gallery
+from autonomous_rc.web.session import REPO_ROOT, DriveSession, SessionError, SessionManager
+
+LOG = logging.getLogger(__name__)
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+STATIC_FILES = {
+    "index.html": "text/html; charset=utf-8",
+    "style.css": "text/css; charset=utf-8",
+    "app.js": "text/javascript; charset=utf-8",
+    "sound.js": "text/javascript; charset=utf-8",
+}
+HERO_NAMES = ("hero.jpg", "hero.jpeg")
+CLIENT_HEADER = "X-RC-Client"
+_CLIENT = re.compile(r"^[A-Za-z0-9\-]{4,64}$")
+MAX_BODY = 16_384
+MAX_STREAMS = 16
+SOCKET_TIMEOUT_S = 15.0
+EVENT_INTERVAL_S = 0.05
+
+
+def lan_addresses() -> list[str]:
+    """IPv4 addresses a phone on the same network could use."""
+    found: list[str] = []
+    try:
+        found += [str(i[4][0]) for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
+    except OSError:
+        pass
+    return [a for a in dict.fromkeys(found) if not a.startswith(("127.", "169.254."))]
+
+
+def host_allowed(host: str) -> bool:
+    """Accept only IP literals and this machine's own names (blocks DNS-rebinding pages)."""
+    name = urlsplit(f"//{host}").hostname or ""
+    own = socket.gethostname().lower()
+    if name in {"localhost", own, f"{own}.local"}:
+        return True
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return False
+    return True
+
+
+class WebServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 32
+    # On Windows SO_REUSEADDR would let two servers share one port silently.
+    allow_reuse_address = sys.platform != "win32"
+
+    def __init__(
+        self,
+        address: tuple[str, int],
+        manager: SessionManager,
+        *,
+        assets_dir: Path | None = None,
+    ) -> None:
+        self.manager = manager
+        self.gallery = Gallery(manager.runs_dir)
+        self.assets_dir = assets_dir if assets_dir is not None else REPO_ROOT / "assets"
+        self.stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
+        super().__init__(address, Handler)
+
+    def server_bind(self) -> None:
+        # HTTPServer.server_bind() does a reverse DNS lookup, which can hang on the car's Wi-Fi.
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        if not isinstance(sys.exc_info()[1], (ConnectionError, TimeoutError)):
+            LOG.exception("request from %s failed", client_address)
+
+    def hero(self) -> Path | None:
+        return next((p for n in HERO_NAMES if (p := self.assets_dir / n).is_file()), None)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server: WebServer
+    protocol_version = "HTTP/1.1"
+    server_version = "ex4-web"
+    timeout = SOCKET_TIMEOUT_S
+    disable_nagle_algorithm = True
+
+    def log_message(self, format: str, *args: Any) -> None:
+        LOG.debug(format, *args)
+
+    # --- replies
+    def _send(self, status: int, content_type: str, data: bytes, cache: str = "no-store") -> None:
+        self.send_response(status)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", cache)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(data)
+
+    def _json(self, value: Any, status: int = 200) -> None:
+        self._send(status, "application/json; charset=utf-8", json.dumps(value, ensure_ascii=False).encode())
+
+    def _error(self, status: int, code: str) -> None:
+        self._json({"ok": False, "error": code}, status)
+
+    def _start_stream(self, content_type: str) -> None:
+        self.close_connection = True
+        # A small send buffer means a slow phone skips frames instead of watching the past.
+        self.connection.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 96 * 1024)
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Connection", "close")
+        self.end_headers()
+
+    # --- GET: never changes state
+    def do_GET(self) -> None:
+        if not host_allowed(self.headers.get("Host", "")):
+            return self._error(403, "bad_host")
+        url = urlsplit(self.path)
+        path = unquote(url.path)
+        query = {k: v[-1] for k, v in parse_qs(url.query).items()}
+        server = self.server
+        if path in ("/", "/index.html"):
+            return self._static("index.html")
+        if path.startswith("/static/"):
+            return self._static(path.removeprefix("/static/"))
+        if path == "/hero":
+            hero = server.hero()
+            if hero is None:
+                return self._error(404, "no_hero")
+            return self._send(200, "image/jpeg", hero.read_bytes(), "max-age=3600")
+        if path == "/api/info":
+            return self._json(self._info())
+        if path == "/api/state":
+            return self._json(self._state())
+        if path == "/api/events":
+            return self._stream(self._events)
+        if path == "/stream/live":
+            return self._stream(lambda: self._live(query))
+        if path == "/api/runs":
+            return self._json({"runs": server.gallery.list_runs()})
+        match = re.fullmatch(r"/api/runs/([^/]+)/(telemetry|thumb|play)", path)
+        if match:
+            return self._run(match[1], match[2], query)
+        return self._error(404, "not_found")
+
+    do_HEAD = do_GET
+
+    def _static(self, name: str) -> None:
+        if name not in STATIC_FILES:  # allow-list, so no path can escape the folder
+            return self._error(404, "not_found")
+        self._send(200, STATIC_FILES[name], (STATIC_DIR / name).read_bytes(), "no-cache")
+
+    def _info(self) -> dict[str, Any]:
+        manager = self.server.manager
+        port = self.server.server_port
+        return {
+            "tracks": manager.tracks(),
+            "config": manager.config_path.name,
+            "dry_run": manager.dry_run,
+            "hero": self.server.hero() is not None,
+            "urls": [f"http://{a}:{port}" for a in lan_addresses()],
+        }
+
+    def _state(self) -> dict[str, Any]:
+        session = self.server.manager.current
+        return session.snapshot() if session is not None else {"phase": "none", "status": "disconnected"}
+
+    def _run(self, name: str, what: str, query: dict[str, str]) -> None:
+        gallery = self.server.gallery
+        if what == "telemetry":
+            data = gallery.telemetry(name)
+            if data is None:
+                return self._error(404, "no_run")
+            return self._json({"run": gallery.summary(name), "telemetry": data})
+        if what == "thumb":
+            image = gallery.thumbnail(name)
+            return self._error(404, "no_image") if image is None else self._send(200, "image/jpeg", image, "max-age=600")
+        try:
+            start = max(0.0, min(86400.0, float(query.get("t", "0"))))
+            speed = max(0.25, min(4.0, float(query.get("speed", "1"))))
+        except ValueError:
+            return self._error(400, "bad_number")
+        frames = gallery.play(name, query.get("view", "overlay"), start, speed, query.get("still") == "1")
+        if frames is None:
+            return self._error(404, "no_video")
+
+        def pump() -> None:
+            self._start_stream("application/octet-stream")
+            for chunk in frames:
+                self.wfile.write(chunk)
+
+        try:
+            return self._stream(pump)
+        finally:
+            frames.close()  # type: ignore[attr-defined]
+
+    def _stream(self, body: Any) -> None:
+        if not self.server.stream_slots.acquire(blocking=False):
+            return self._error(503, "too_many_viewers")
+        try:
+            body()
+        except (ConnectionError, TimeoutError):
+            self.close_connection = True
+        finally:
+            self.server.stream_slots.release()
+
+    def _events(self) -> None:
+        self._start_stream("text/event-stream; charset=utf-8")
+        last: Any = None
+        sent_at = 0.0
+        while True:
+            state = self._state()
+            key = (state.get("owner"), state["phase"], state.get("seq"), state["status"])
+            now = time.monotonic()
+            if key != last or now - sent_at > 1.0:
+                self.wfile.write(b"data: " + json.dumps(state, ensure_ascii=False).encode() + b"\n\n")
+                last, sent_at = key, now
+            time.sleep(EVENT_INTERVAL_S)
+
+    def _live(self, query: dict[str, str]) -> None:
+        session = self.server.manager.current
+        view = query.get("view", "overlay")
+        if session is None or view not in ("overlay", "raw"):
+            return self._error(404, "no_session")
+        half_rate = query.get("half") == "1"
+        self._start_stream("multipart/x-mixed-replace; boundary=frame")
+        hub = session.publisher
+        hub.add_viewer(view)
+        try:
+            seq = 0
+            while not hub.closed:
+                item = hub.next_jpeg(view, seq + (1 if half_rate else 0), timeout=1.0)
+                if item is None:
+                    if self.server.manager.current is not session:
+                        return
+                    continue
+                seq, data = item
+                self.wfile.write(
+                    b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(data) + data + b"\r\n"
+                )
+        finally:
+            hub.remove_viewer(view)
+
+    # --- POST: every state change
+    def do_POST(self) -> None:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = -1
+        if not 0 <= length <= MAX_BODY:
+            self.close_connection = True
+            return self._error(413, "bad_length")
+        raw = self.rfile.read(length)
+        host = self.headers.get("Host", "")
+        origin = self.headers.get("Origin")
+        client = self.headers.get(CLIENT_HEADER, "")
+        if not host_allowed(host) or (origin is not None and origin.lower() != f"http://{host}".lower()):
+            return self._error(403, "bad_origin")
+        if not _CLIENT.match(client) or self.headers.get_content_type() != "application/json":
+            return self._error(403, "bad_client")
+        path = urlsplit(self.path).path
+        manager = self.server.manager
+        session = manager.current
+        try:
+            if path == "/api/estop":  # first, and independent of the body
+                if session is not None:
+                    session.estop()
+                return self._json({"ok": True})
+            try:
+                body = json.loads(raw or b"{}")
+            except ValueError:
+                body = None
+            if not isinstance(body, dict):
+                return self._error(400, "bad_json")
+            if path == "/api/session":
+                manager.create(body, client)
+                return self._json({"ok": True, "state": self._state()}, 201)
+            if path == "/api/session/close":
+                manager.close()
+                return self._json({"ok": True})
+            if path in ("/api/action", "/api/heartbeat"):
+                live = self._require(session)
+                if path == "/api/heartbeat":
+                    return self._json({"ok": True, "owner": live.beat(client)})
+                live.submit(str(body.get("action")), client)
+                return self._json({"ok": True, "state": live.snapshot()})
+            return self._error(404, "not_found")
+        except SessionError as exc:
+            return self._error(exc.status, exc.code)
+
+    @staticmethod
+    def _require(session: DriveSession | None) -> DriveSession:
+        if session is None:
+            raise SessionError("no_session")
+        return session

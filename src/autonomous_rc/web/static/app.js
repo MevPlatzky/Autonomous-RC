@@ -1,0 +1,520 @@
+"use strict";
+const $ = id => document.getElementById(id);
+const store = {
+  get(k) { try { return sessionStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { sessionStorage.setItem(k, v); } catch { /* private mode */ } },
+};
+// crypto.randomUUID() needs HTTPS, which a LAN address does not have.
+const CLIENT = store.get("rc-client") || [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, "0")).join("");
+store.set("rc-client", CLIENT);
+
+const TRACKS = {
+  pink_70x100: ["לוח ורוד", "70×100 ס״מ"], white_70x100_a: ["לוח לבן א׳", "70×100 ס״מ"],
+  white_70x100_b: ["לוח לבן ב׳", "70×100 ס״מ"], white_45x130: ["לוח לבן ארוך", "45×130 ס״מ"],
+};
+const PROFILE_NAMES = { white_board_black_dash: "לוח לבן", pink_board_black_dash: "לוח ורוד" };
+const STATUS = {
+  connecting: "מתחבר", ready: "מוכן", tracking: "עוקב", holding: "מחזיק פנייה", lost: "אבד קו",
+  estop: "עצירת חירום", disconnected: "מנותק",
+};
+const ERRORS = {
+  not_owner: "מכשיר אחר נוהג עכשיו. אפשר לעצור מכאן, אבל לא לשנות.", estop: "עצירת חירום פעילה.",
+  rearm_first: "קודם צריך לשחרר את העצירה.", rearm_failed: "השחרור לא הצליח: אין תמונה מהרכב. נסו שוב.",
+  stop_first: "קודם עוצרים את הרכב.", session_active: "כבר יש נסיעה פתוחה.", no_session: "הנסיעה נסגרה.",
+  still_closing: "החיבור הקודם עדיין נסגר. נסו שוב בעוד כמה שניות.", busy: "אין תגובה מלולאת הנהיגה. נסו שוב.",
+  not_connected: "אין חיבור לרכב.", track_missing: "תמונת המסלול חסרה בתיקייה reference/images.",
+  lap_unavailable: "אפשר לסמן הקפה רק בזמן נסיעה.",
+};
+
+async function api(path, body, extra = {}) {
+  const res = await fetch(path, body === undefined ? { cache: "no-store" } : {
+    method: "POST", headers: { "Content-Type": "application/json", "X-RC-Client": CLIENT }, body: JSON.stringify(body), ...extra,
+  });
+  const data = await res.json();
+  if (!res.ok) throw Object.assign(new Error(data.error), { code: data.error });
+  return data;
+}
+const explain = err => ERRORS[err.code] || (err.code ? `הפעולה נכשלה (${err.code}).` : "אין קשר לשרת. בדקו שהתוכנה עדיין רצה במחשב.");
+const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+const mmss = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+
+/* ---------------------------------------------------------------- routing */
+let info = null, route = "";
+const SCREENS = ["home", "setup", "drive", "runs", "run"];
+async function go() {
+  const [name, arg] = location.hash.slice(1).split("/");
+  const next = SCREENS.includes(name) ? name : "home";
+  const previous = route;
+  route = next;
+  if (previous === "drive" && next !== "drive") leaveDrive();
+  if (previous === "run") Player.stop();
+  for (const s of SCREENS) $(s).hidden = s !== next;
+  window.scrollTo(0, 0);
+  if (next === "home") showHome();
+  if (next === "setup") showSetup();
+  if (next === "drive") enterDrive();
+  if (next === "runs") showRuns();
+  if (next === "run") Player.open(decodeURIComponent(arg || ""));
+}
+window.addEventListener("hashchange", go);
+
+async function getInfo() { return info || (info = await api("/api/info")); }
+
+async function showHome() {
+  try {
+    const [i, s] = await Promise.all([getInfo(), api("/api/state")]);
+    $("join").hidden = !["open", "connecting"].includes(s.phase);
+    const local = ["localhost", "127.0.0.1"].includes(location.hostname);
+    $("phoneHint").hidden = !(local && i.urls.length);
+    $("phoneUrl").textContent = i.urls[0] || "";
+  } catch { /* the buttons still work once the server is back */ }
+}
+
+/* ---------------------------------------------------------------- setup */
+const form = $("setupForm");
+function trackIcon(t) {
+  const h = 46, w = Math.round(h * t.width_cm / t.height_cm), x = (46 - w) / 2, c = t.color === "pink" ? "var(--pink)" : "var(--white)";
+  return `<svg viewBox="0 0 46 52" aria-hidden="true"><rect x="${x}" y="3" width="${w}" height="${h}" rx="2" fill="${c}"/>` +
+    `<rect x="${x + 5}" y="8" width="${w - 10}" height="${h - 10}" rx="6" fill="none" stroke="#14110a" stroke-width="1.6" stroke-dasharray="4 3"/></svg>`;
+}
+async function showSetup() {
+  $("setupErr").textContent = "";
+  try {
+    const i = await getInfo();
+    if (!$("trackList").children.length) {
+      i.tracks.forEach((t, n) => {
+        const [title, size] = TRACKS[t.name] || [t.name, `${t.width_cm}×${t.height_cm} ס״מ`];
+        const label = el("label");
+        label.innerHTML = `<input type="radio" name="track"><span>${trackIcon(t)}<div><b></b><small></small></div></span>`;
+        Object.assign(label.firstChild, { value: t.name, checked: n === 0, disabled: !t.available });
+        label.querySelector("b").textContent = title;
+        label.querySelector("small").textContent = t.available ? size : "תמונת המסלול חסרה";
+        $("trackList").append(label);
+      });
+    }
+  } catch (err) { $("setupErr").textContent = explain(err); }
+  syncSetup(true);
+}
+function syncSetup(modeChanged) {
+  const real = form.mode.value === "real";
+  $("trackSet").hidden = $("dirSet").hidden = real;
+  $("profileSet").hidden = $("resumeRow").hidden = $("realWarn").hidden = !real;
+  if (modeChanged) $("cap").value = real ? 35 : 100;
+  $("capOut").textContent = `${$("cap").value}%`;
+  $("capHint").textContent = real ? "מתחילים לאט. אפשר להעלות ולהוריד גם בזמן הנסיעה." : "אפשר להעלות ולהוריד גם בזמן הנסיעה.";
+}
+form.addEventListener("change", e => syncSetup(e.target.name === "mode"));
+$("cap").addEventListener("input", () => syncSetup(false));
+
+let creating = false;
+async function openSession(options) {
+  if (creating) return;
+  creating = true;
+  try {
+    await api("/api/session", options);
+    store.set("rc-options", JSON.stringify(options));
+    if (route === "drive") enterDrive(); else location.hash = "#drive";
+  } finally { creating = false; }
+}
+form.addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = new FormData(form);
+  try {
+    await openSession({
+      mode: f.get("mode"), track: f.get("track"), direction: f.get("direction"), profile: f.get("profile"),
+      speed_cap: +$("cap").value, auto_stop: $("autoStop").checked, record: $("record").checked, pause_on_lost: !$("autoResume").checked,
+    });
+  } catch (err) {
+    $("setupErr").textContent = explain(err);
+    if (err.code === "session_active") $("setupErr").append(" ", el("a", { href: "#drive", textContent: "מעבר לנסיעה הפתוחה", className: "join" }));
+  }
+});
+
+/* ---------------------------------------------------------------- cockpit */
+let state = null, events = null, lastEvent = 0, view = "overlay", localEstop = false, pending = null, launchTimer = 0;
+const LEDS = 20, DASHES = 24;
+for (let i = 0; i < LEDS; i++) {
+  const led = el("i");
+  led.style.setProperty("--c", i < 12 ? "var(--yellow)" : i < 16 ? "#fba324" : "var(--orange)");
+  $("leds").append(led);
+}
+const isOwner = () => state && state.owner === CLIENT;
+const running = () => state && state.phase === "open" && state.state === "RUNNING";
+
+function toast(text, ms = 3500) {
+  $("toast").textContent = text; $("toast").hidden = !text;
+  clearTimeout(toast.timer);
+  if (text) toast.timer = setTimeout(() => { $("toast").hidden = true; }, ms);
+}
+async function action(name) {
+  try { await api("/api/action", { action: name }); return true; } catch (err) { toast(explain(err)); return false; }
+}
+function start() {
+  if (pending === "start") return;
+  pending = "start";
+  // The request leaves first; the sound is decoration and nothing waits for it.
+  action("start").then(ok => { pending = null; if (!ok) Sound.silence(); });
+  Sound.launch();
+}
+function pause() {
+  pending = null;
+  action("pause");
+  Sound.silence();
+}
+function estop() {
+  localEstop = true;
+  const send = tries => api("/api/estop", {}, { keepalive: true }).catch(() => {
+    if (tries > 0) setTimeout(send, 150, tries - 1); else toast("ESTOP לא הגיע לשרת. כבו את הרכב ידנית!", 10000);
+  });
+  send(8);
+  Sound.estop();
+  setTimeout(() => { localEstop = false; }, 1500);
+}
+function startPause() { if (running() || pending === "start") pause(); else if (state && state.state === "PAUSED" && state.phase === "open") start(); }
+
+function enterDrive() {
+  lastEvent = performance.now();
+  if (events) events.close();
+  events = new EventSource("/api/events");
+  events.onmessage = e => { lastEvent = performance.now(); onState(JSON.parse(e.data)); };
+  showVideo();
+  document.activeElement?.blur();
+}
+function leaveDrive() {
+  if (events) events.close();
+  events = null;
+  $("live").removeAttribute("src"); $("live").hidden = true;
+  Sound.silence();
+  // Leaving the cockpit stops the car. A second device that only watched just leaves.
+  if (state && (isOwner() || state.phase !== "open")) api("/api/session/close", {}, { keepalive: true }).catch(() => {});
+  state = null;
+  $("adv").hidden = true;
+}
+function showVideo() {
+  const half = state && state.mode === "real" && Math.min(innerWidth, innerHeight) < 500 ? "&half=1" : "";
+  $("live").src = `/stream/live?view=${view}${half}&n=${Date.now()}`;
+}
+$("live").addEventListener("load", () => { $("live").hidden = false; });
+$("live").addEventListener("error", () => {
+  $("live").hidden = true;
+  clearTimeout(showVideo.timer);
+  showVideo.timer = setTimeout(() => { if (route === "drive" && state && ["open", "connecting"].includes(state.phase)) showVideo(); }, 700);
+});
+
+function onState(s) {
+  const old = state;
+  if (route !== "drive") return;
+  state = s;
+  if (s.phase === "none") { location.replace("#setup"); return; }
+  if (old && old.phase !== "open" && s.phase === "open") showVideo();
+  if (old && old.phase === "open") {
+    if (s.status === "lost" && old.status !== "lost" && old.state === "RUNNING") Sound.lost();
+    if (s.status === "estop" && old.status !== "estop" && !localEstop) Sound.estop();
+    if (s.race.laps > old.race.laps) Sound.lap();
+  }
+  render(s);
+}
+const text = (id, value) => { const n = $(id); if (n.textContent !== value) n.textContent = value; };
+
+function arc(steer, offset) {
+  const steps = 14, len = 60, turn = steer / 100 * 1.25;
+  let x = 0, y = -46, d = "";
+  for (let i = 0; i <= steps; i++) {
+    const a = turn * i / steps;
+    d += `${i ? "L" : "M"}${(x + Math.cos(a) * offset).toFixed(1)} ${(y + Math.sin(a) * offset).toFixed(1)}`;
+    x += Math.sin(a) * len / steps; y -= Math.cos(a) * len / steps;
+  }
+  return d;
+}
+function render(s) {
+  const real = s.mode === "real", isRunning = s.state === "RUNNING" && s.phase === "open", race = s.race;
+  $("status").dataset.s = s.status;
+  text("statusText", STATUS[s.status] || s.status);
+  text("trackChip", real ? `רכב אמיתי, ${PROFILE_NAMES[s.profile] || ""}` : `${(TRACKS[s.track] || [s.track]).join(" ")}, ${s.direction.toUpperCase()}`);
+  $("recChip").hidden = !s.recording;
+  $("link").className = `chip link ${s.phase === "open" && s.state !== "FAULT" ? "ok" : "bad"}`;
+  text("fps", `${Math.round(s.fps)} FPS`);
+
+  text("speed", String(Math.round(s.speed)));
+  const on = Math.round(s.speed / 100 * LEDS), cap = Math.round(s.cap / 100 * LEDS) - 1;
+  [...$("leds").children].forEach((n, i) => { n.className = (i < on ? "on" : "") + (i === cap ? " cap" : ""); });
+  text("capNow", `${Math.round(s.cap)}%`);
+
+  const steer = Math.round(s.steer), angle = s.steer * 0.3;
+  $("wl").setAttribute("transform", `translate(-26.5 -21) rotate(${angle})`);
+  $("wr").setAttribute("transform", `translate(26.5 -21) rotate(${angle})`);
+  $("arcL").setAttribute("d", arc(s.steer, -24)); $("arcR").setAttribute("d", arc(s.steer, 24)); $("arcC").setAttribute("d", arc(s.steer, 0));
+  text("lrSide", steer < 0 ? "L" : steer > 0 ? "R" : "");
+  text("lrVal", `${Math.abs(steer)}%`);
+  $("steerFill").style.cssText = `left:${50 + Math.min(0, s.steer) / 2}%;width:${Math.abs(s.steer) / 2}%`;
+
+  const left = Math.max(0, race.limit - race.elapsed);
+  text("clock", (race.auto_stop ? left : race.elapsed).toFixed(1));
+  $("clock").className = race.auto_stop && left <= 10 ? "last" : "";
+  text("laps", String(race.laps));
+  const measured = race.progress !== null, dashes = $("dashes");
+  if (dashes.dataset.m !== String(measured)) {
+    dashes.dataset.m = measured; dashes.classList.toggle("off", !measured);
+    dashes.replaceChildren(...(measured ? Array.from({ length: DASHES }, () => el("i")) : [el("bdi", { textContent: "אין מדידת הקפות אוטומטית" })]));
+  }
+  if (measured) [...dashes.children].forEach((n, i) => { n.className = i < Math.floor(race.progress * DASHES) ? "on" : ""; });
+  text("lapNow", race.elapsed ? `הקפה ${race.lap_elapsed.toFixed(1)}` : "");
+  text("lapLast", race.lap_times.length ? `אחרונה ${race.lap_times.at(-1).toFixed(1)}` : "");
+  $("lapBtn").hidden = !real; $("lapBtn").disabled = !isRunning;
+  $("newRace").disabled = isRunning || s.state !== "PAUSED" || s.phase !== "open" || !race.elapsed;
+
+  $("startBtn").firstElementChild.textContent = isRunning ? "PAUSE" : "START";
+  $("startBtn").disabled = !(s.phase === "open" && (isRunning || s.state === "PAUSED"));
+  $("startBtn").classList.toggle("go", !isRunning);
+  veil(s);
+  if (isRunning && s.status === "lost" && s.speed === 0) toast(real ? "הקו אבד והרכב עצר. הוא ימשיך כשהקו יחזור." : "הקו אבד והרכב עצר. PAUSE ואז מרוץ חדש יחזירו אותו לזינוק.", 1500);
+  if (!$("adv").hidden) advanced(s);
+}
+
+let veilAction = null, veilKey = "";
+function veil(s) {
+  const real = s.mode === "real", laps = s.race.laps;
+  const lapWord = laps === 1 ? "הקפה אחת" : `${laps} הקפות`;
+  let main = "", sub = "", button = "START", act = start;
+  if (s.phase === "connecting") {
+    [main, button] = [real ? "מתחבר למצלמה של הרכב…" : "בונה את המסלול…", ""];
+  } else if (s.phase !== "open") {
+    [button, act] = ["לנסות שוב", retry];
+    main = real ? "אין חיבור לרכב" : "הנסיעה נסגרה";
+    if (s.phase === "unreachable") sub = "ודאו שהרכב דלוק ושהמחשב מחובר ל-Wi-Fi שלו (רשת בשם FPV).";
+    else if (s.phase === "error") sub = "התרחשה תקלה והרכב נעצר. הפרטים במצב מתקדם.";
+  } else if (s.state === "RUNNING") {
+    button = "";
+  } else if (s.state === "ESTOP") {
+    [main, button, act] = ["הרכב נעצר", "לשחרר את העצירה", () => action("rearm")];
+    sub = "השחרור לא מזיז את הרכב. אחריו צריך ללחוץ START.";
+  } else if (s.state === "FAULT") {
+    [main, button, act] = real ? ["התמונה מהרכב נקטעה והרכב נעצר", "להתחבר מחדש", () => action("rearm")]
+      : ["הרכב יצא מהלוח", "לחזור לקו הזינוק", () => action("rearm")];
+  } else if (s.reason === "finish") {
+    main = laps || !real ? `נגמר הזמן: ${lapWord} ב-60 שניות` : "נגמר הזמן: 60 שניות";
+    if (s.race.lap_times.length) sub = `ההקפה המהירה: ${Math.min(...s.race.lap_times).toFixed(1)} שניות`;
+    if (s.race.off_track) sub += `${sub ? "\n" : ""}יציאות מהנתיב: ${s.race.off_track}`;
+  } else if (s.reason === "lost" || s.reason === "lost_found") {
+    main = "הקו אבד והרכב נעצר";
+    sub = s.reason === "lost" ? "החזירו את הרכב למסלול. כשהקו ייראה שוב, לחצו START." : "הקו נראה שוב. אפשר ללחוץ START.";
+  } else if (s.reason === "deadman") {
+    main = "הרכב נעצר כי הקשר עם הדפדפן נקטע";
+  } else if (s.race.elapsed) {
+    main = "בהשהיה";
+  } else {
+    sub = real ? "הניחו את הרכב על המסלול, על הקו המקווקו." : "";
+  }
+  const key = [main, sub, button].join("|");
+  veilAction = act;
+  if (key === veilKey) return;
+  veilKey = key;
+  $("veil").hidden = !(main || button);
+  $("veil").style.background = main && !["בהשהיה"].includes(main) ? "" : "rgba(5,7,10,.3)";
+  text("veilText", main); text("veilSub", sub);
+  $("veilBtn").hidden = !button; text("veilBtn", button);
+  $("veilBtn").classList.toggle("he", button !== "START");
+}
+async function retry() {
+  const saved = store.get("rc-options");
+  if (!saved) { location.hash = "#setup"; return; }
+  try { await openSession(JSON.parse(saved)); } catch (err) { toast(explain(err)); }
+}
+const ADV = [["config", "config"], ["profile", "profile"], ["PID", null], ["lane", "lane"], ["confidence", "confidence"], ["lateral error", "lateral_error"],
+  ["curvature", "curvature"], ["preview turn", "preview_turn"], ["edge bias", "edge_bias"], ["detect+PID+send ms", "detect_ms"], ["frame age ms", "frame_age_ms"],
+  ["bytes steer/throttle", "bytes"], ["battery (estimate)", "battery"], ["rec. frames dropped", "record_dropped"], ["rec. error", "record_error"], ["message", "message"]];
+function advanced(s) {
+  const a = s.adv, rows = ADV.map(([label, key]) => [label, key ? a[key] : [a.kp, a.ki, a.kd].join(" / ")]);
+  rows.push(["wheel raw", s.wheel], ["off track", s.race.off_track], ["shortcuts", s.race.shortcuts], ["error", s.error]);
+  $("advList").replaceChildren(...rows.filter(r => r[1] !== undefined && r[1] !== null && r[1] !== "")
+    .flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: Array.isArray(v) ? v.join(" / ") : String(v) })]));
+}
+
+const onClick = (id, fn) => $(id).addEventListener("click", e => { e.currentTarget.blur(); fn(); });
+onClick("startBtn", startPause);
+onClick("veilBtn", () => veilAction && veilAction());
+onClick("faster", () => action("faster"));
+onClick("slower", () => action("slower"));
+onClick("lapBtn", () => action("lap"));
+onClick("newRace", () => action("new_race"));
+$("estopBtn").addEventListener("pointerdown", e => { e.preventDefault(); estop(); }); // on touch, not on release
+$("estopBtn").addEventListener("click", e => { if (e.detail === 0) estop(); }); // keyboard / assistive tech
+onClick("viewBtn", () => { view = view === "overlay" ? "raw" : "overlay"; $("viewBtn").setAttribute("aria-pressed", view === "overlay"); text("viewBtn", view === "overlay" ? "סימונים" : "בלי סימונים"); showVideo(); });
+function syncMute() { text("muteBtn", Sound.muted ? "UNMUTE" : "MUTE"); $("muteBtn").setAttribute("aria-pressed", Sound.muted); }
+onClick("muteBtn", () => { Sound.setMuted(!Sound.muted); syncMute(); });
+onClick("advBtn", () => { $("adv").hidden = !$("adv").hidden; $("advBtn").setAttribute("aria-expanded", !$("adv").hidden); if (state) advanced(state); });
+onClick("advClose", () => { $("adv").hidden = true; $("advBtn").setAttribute("aria-expanded", "false"); });
+
+// SPACE is handled here only: cancelling both events keeps a focused button from firing as well.
+document.addEventListener("keydown", e => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (route === "drive") {
+    if (e.code === "Space") { e.preventDefault(); if (!e.repeat) startPause(); }
+    else if (e.code === "KeyX") { e.preventDefault(); if (!e.repeat) estop(); }
+    else if (["Equal", "NumpadAdd"].includes(e.code)) action("faster");
+    else if (["Minus", "NumpadSubtract"].includes(e.code)) action("slower");
+  } else if (route === "setup" && e.code === "Space") {
+    e.preventDefault(); if (!e.repeat) form.requestSubmit();
+  } else if (route === "run" && e.code === "Space") {
+    e.preventDefault(); if (!e.repeat) Player.toggle();
+  }
+}, true);
+document.addEventListener("keyup", e => { if (e.code === "Space" && ["drive", "setup", "run"].includes(route)) e.preventDefault(); }, true);
+
+// Heartbeat: when it stops, the server pauses a real car within about 2 seconds.
+setInterval(() => {
+  if (route !== "drive" || !state) return;
+  if (isOwner() && state.phase === "open") api("/api/heartbeat", {}).catch(() => {});
+  if (performance.now() - lastEvent > 2500) {
+    $("status").dataset.s = "disconnected"; text("statusText", STATUS.disconnected); $("link").className = "chip link bad";
+    toast(state.mode === "real" ? "אין קשר לשרת. הרכב נעצר לבד אחרי שתי שניות." : "אין קשר לשרת.", 1500);
+    if (events && events.readyState === EventSource.CLOSED) enterDrive();
+  }
+}, 500);
+// A locked phone or a hidden tab cannot supervise a real car.
+document.addEventListener("visibilitychange", () => { if (document.hidden && running() && isOwner() && state.mode === "real") pause(); });
+window.addEventListener("pagehide", () => { if (running() && isOwner()) api("/api/action", { action: "pause" }, { keepalive: true }).catch(() => {}); });
+
+/* ---------------------------------------------------------------- gallery */
+const KIND = { sim: "סימולטור", real: "רכב אמיתי", check: "בדיקת מצלמה", video: "ניתוח סרטון" };
+function runTitle(r) {
+  if (r.kind === "sim") return `${(TRACKS[r.track] || [r.track])[0]}, ${r.direction.toUpperCase()}`;
+  return r.kind === "video" ? `סרטון ${r.track}` : KIND[r.kind];
+}
+const runDate = r => r.date ? new Date(r.date).toLocaleString("he-IL", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "ללא תאריך";
+async function showRuns() {
+  text("runsMsg", "טוען…");
+  try {
+    const { runs } = await api("/api/runs");
+    text("runsMsg", runs.length ? "" : "אין עדיין הקלטות. הנסיעה הבאה שתוקלט תופיע כאן.");
+    $("runList").replaceChildren(...runs.map(r => {
+      const img = el("img", { alt: "", loading: "lazy", src: `/api/runs/${encodeURIComponent(r.name)}/thumb` });
+      img.addEventListener("error", () => { img.removeAttribute("src"); }, { once: true });
+      const facts = [r.kind === "sim" ? KIND.sim : null, r.duration_s ? `${mmss(r.duration_s)} דקות` : null,
+        r.laps !== null ? (r.laps === 1 ? "הקפה אחת" : `${r.laps} הקפות`) : null].filter(Boolean).join(", ");
+      return el("li", {}, el("a", { href: `#run/${encodeURIComponent(r.name)}` }, img, el("h3", { textContent: runTitle(r) }),
+        el("p", { textContent: runDate(r) }), el("p", { textContent: facts })));
+    }));
+  } catch (err) { text("runsMsg", explain(err)); }
+}
+
+/* ---------------------------------------------------------------- replay */
+const Player = (() => {
+  const canvas = $("screen"), g = canvas.getContext("2d");
+  let name = "", duration = 0, now = 0, playing = false, abort = null, data = null, charts = [], seekTimer = 0;
+  const rview = () => document.querySelector("input[name=rview]:checked").value;
+
+  async function stream(from, still) {
+    if (abort) abort.abort();
+    const mine = abort = new AbortController();
+    try {
+      const res = await fetch(`/api/runs/${encodeURIComponent(name)}/play?view=${rview()}&t=${from.toFixed(2)}${still ? "&still=1" : ""}`, { signal: mine.signal });
+      if (!res.ok) throw new Error("video");
+      const reader = res.body.getReader();
+      let buf = new Uint8Array(0), shown = 0;
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const joined = new Uint8Array(buf.length + value.length);
+        joined.set(buf); joined.set(value, buf.length); buf = joined;
+        while (buf.length >= 8) { // header: JPEG length, time in seconds
+          const head = new DataView(buf.buffer, buf.byteOffset), size = head.getUint32(0), t = head.getFloat32(4);
+          if (buf.length < 8 + size) break;
+          const image = await createImageBitmap(new Blob([buf.slice(8, 8 + size)], { type: "image/jpeg" }));
+          buf = buf.slice(8 + size);
+          if (mine !== abort) return;
+          if (canvas.width !== image.width || canvas.height !== image.height) { canvas.width = image.width; canvas.height = image.height; }
+          g.drawImage(image, 0, 0); image.close(); shown++;
+          setTime(t);
+        }
+      }
+      if (mine === abort && !still) { setPlaying(false); if (shown) setTime(duration); }
+      $("playMsg").hidden = shown > 0 || from > 0;
+      text("playMsg", "אי אפשר לפתוח את הסרטון הזה.");
+    } catch (err) {
+      if (err.name === "AbortError") return;
+      setPlaying(false); $("playMsg").hidden = false; text("playMsg", "אי אפשר לפתוח את הסרטון הזה.");
+    }
+  }
+  function setPlaying(v) { playing = v; text("playBtn", v ? "עצור" : "נגן"); }
+  function setTime(t) { now = t; $("seek").value = t; text("playTime", `${mmss(t)} / ${mmss(duration)}`); charts.forEach(c => c.cursor(t)); }
+  function seek(t) {
+    setTime(Math.max(0, Math.min(duration, t)));
+    clearTimeout(seekTimer);
+    seekTimer = setTimeout(() => stream(now, !playing), 90);
+  }
+  function toggle() {
+    if (playing) { setPlaying(false); if (abort) abort.abort(); return; }
+    setPlaying(true); stream(now >= duration - 0.3 ? 0 : now, false);
+  }
+  function stop() { setPlaying(false); clearTimeout(seekTimer); if (abort) abort.abort(); abort = null; }
+
+  async function open(runName) {
+    stop(); name = runName; charts = []; data = null; duration = 0;
+    $("charts").replaceChildren(); $("runFacts").replaceChildren(); $("playMsg").hidden = true;
+    g.clearRect(0, 0, canvas.width, canvas.height);
+    let run;
+    try { ({ run, telemetry: data } = await api(`/api/runs/${encodeURIComponent(name)}/telemetry`)); } catch {
+      text("runTitle", "ההקלטה לא נמצאה"); return;
+    }
+    text("runTitle", runTitle(run));
+    for (const input of document.querySelectorAll("input[name=rview]")) { input.disabled = !run.views.includes(input.value); input.checked = run.views[0] === input.value; }
+    duration = run.duration_s || 0;
+    $("seek").max = duration || 1;
+    const facts = [["תאריך", runDate(run)], ["סוג", KIND[run.kind]], ["משך", duration ? mmss(duration) : "לא ידוע"],
+      ["הקפות", run.laps === null ? "לא נמדדו" : `${run.laps}${run.lap_source === "manual" ? " (סומנו ידנית)" : ""}`]];
+    if (run.lap_times.length) facts.push(["זמני הקפה", run.lap_times.map(t => t.toFixed(1)).join(", ")]);
+    if (run.avg_speed !== null) facts.push(["מהירות ממוצעת בתנועה", `${Math.round(run.avg_speed)}% (פקודה)`]);
+    $("runFacts").replaceChildren(...facts.flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })]));
+    $("tableBox").hidden = !run.has_telemetry;
+    if (run.has_telemetry) { draw(); table(); } else $("charts").append(el("p", { className: "empty", textContent: "אין נתוני מהירות והיגוי להקלטה הזאת." }));
+    setTime(0); stream(0, true);
+  }
+  function draw() {
+    if (!data || !data.t.length) return;
+    $("charts").replaceChildren();
+    charts = [
+      chart("מהירות, אחוז מהפקודה המרבית", data.speed, 0, 100, "var(--orange)", [0, 50, 100], v => `${v}%`, v => `${Math.round(v)}%`),
+      chart("היגוי", data.steer, -100, 100, "var(--yellow)", [-100, 0, 100], v => v ? `${v < 0 ? "L" : "R"}100` : "0", v => `${v < 0 ? "L " : v > 0 ? "R " : ""}${Math.abs(Math.round(v))}%`),
+    ];
+    charts.forEach(c => c.cursor(now));
+  }
+  function chart(title, values, lo, hi, color, ticks, tickText, valueText) {
+    const readout = el("span", { className: "val" }), box = el("div", { className: "chart" }, el("h4", {}, title, readout));
+    $("charts").append(box);
+    const W = Math.max(240, box.clientWidth), H = 130, L = 40, R = 6, T = 8, B = 20, t0 = data.t[0], span = Math.max(0.1, data.t.at(-1) - t0);
+    const x = t => L + (t - t0) / span * (W - L - R), y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+    const step = [1, 2, 5, 10, 20, 30, 60, 120, 300].find(s => span / s <= 7) || 600;
+    let svg = "";
+    for (const v of ticks) svg += `<line class="${v === 0 ? "zero" : "grid"}" x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${tickText(v)}</text>`;
+    for (let s = 0; s <= span; s += step) svg += `<text x="${x(t0 + s)}" y="${H - 4}" text-anchor="middle">${mmss(s)}</text>`;
+    svg += `<path stroke="${color}" d="${values.map((v, i) => `${i ? "L" : "M"}${x(data.t[i]).toFixed(1)} ${y(v).toFixed(1)}`).join("")}"/><line class="cur" y1="${T}" y2="${H - B}"/>`;
+    box.insertAdjacentHTML("beforeend", `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${title}">${svg}</svg>`);
+    const node = box.lastElementChild, line = node.querySelector(".cur");
+    const timeAt = e => { const r = node.getBoundingClientRect(); return Math.max(0, Math.min(span, ((e.clientX - r.left) / r.width * W - L) / (W - L - R) * span)); };
+    function cursor(s) {
+      let i = data.t.findIndex(t => t - t0 >= s); if (i < 0) i = values.length - 1;
+      const px = x(t0 + Math.min(s, span)); line.setAttribute("x1", px); line.setAttribute("x2", px);
+      readout.textContent = `${valueText(values[i])}  ${mmss(s)}`;
+    }
+    node.addEventListener("pointermove", e => charts.forEach(c => c.cursor(timeAt(e))));
+    node.addEventListener("pointerleave", () => charts.forEach(c => c.cursor(now)));
+    node.addEventListener("click", e => seek(timeAt(e)));
+    return { cursor };
+  }
+  function table() {
+    let next = 0;
+    const rows = [];
+    data.t.forEach((t, i) => { if (t - data.t[0] >= next) { next = Math.floor(t - data.t[0]) + 1; rows.push(`<tr><td>${mmss(t - data.t[0])}</td><td>${data.speed[i]}</td><td>${data.steer[i]}</td></tr>`); } });
+    $("runTable").innerHTML = `<thead><tr><th>time</th><th>speed %</th><th>steer % (L-, R+)</th></tr></thead><tbody>${rows.join("")}</tbody>`;
+  }
+  $("playBtn").addEventListener("click", e => { e.currentTarget.blur(); toggle(); });
+  $("seek").addEventListener("input", () => seek(+$("seek").value));
+  $("viewSeg").addEventListener("change", () => stream(now, !playing));
+  let resizeTimer = 0;
+  window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { if (route === "run") draw(); }, 150); });
+  return { open, stop, toggle };
+})();
+
+syncMute();
+go();
