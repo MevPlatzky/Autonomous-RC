@@ -101,10 +101,11 @@ _LUMA_BGR = np.array([0.114, 0.587, 0.299], dtype=np.float32)
 _NEAR_Z = 1.2  # nearest usable ground distance
 _FAR_Z = 6.0  # beyond this a border no longer triggers preview braking
 _MAX_BORDER_Z = 5.0  # borders entirely beyond this are background clutter
-_CROSS_Z = 4.0  # a border crossing ahead closer than this starts pushing into the turn
 _BRAKE_Z = 2.5  # a crossing border this close requests full slowdown
+_TURN_IN_ALPHA = 0.5  # smoothing of the early turn-in push
 _OFF_HUE_FRACTION = 0.25  # share of off-hue pixels that disqualifies a component
 _BIAS_ALPHA = 0.25  # smoothing of the edge push, so border noise never shakes the wheel
+_HEADING_ALPHA = 0.5  # smoothing of the signed lane heading used for early turn-in
 _JOIN_GAP_PX = 24  # max column gap (working-width pixels) bridged between border pieces
 _EDGE_Z = 2.5  # borders within this range contribute to the edge push
 
@@ -142,6 +143,8 @@ class LaneDetector:
         self._road_bgr: np.ndarray | None = None
         self._lane_half: float | None = None
         self._smoothed_bias = 0.0
+        self._smoothed_heading = 0.0
+        self._smoothed_turn_in = 0.0
 
     @staticmethod
     def _build_morph_kernel(profile: TrackProfileConfig) -> np.ndarray:
@@ -188,6 +191,8 @@ class LaneDetector:
         self._road_bgr = None
         self._lane_half = None
         self._smoothed_bias = 0.0
+        self._smoothed_heading = 0.0
+        self._smoothed_turn_in = 0.0
 
     def _get_trapezoid_mask(self, roi_h: int, roi_w: int) -> tuple[np.ndarray, np.ndarray]:
         key = (roi_h, roi_w)
@@ -537,11 +542,13 @@ class LaneDetector:
         xs: list[float],
         roi_w: int,
         roi_h: int,
-    ) -> tuple[float, float]:
-        """Return (edge_bias, preview_turn) from borders and the farthest in-corridor anchor."""
+    ) -> tuple[float, float, float, float]:
+        """Return (edge_bias, preview_turn, signed heading, turn-in push)."""
         half = self._lane_half or 1.0
         bias = 0.0
         preview = 0.0
+        heading = 0.0
+        turn_in = 0.0
         if rails:
             pts = np.vstack(rails)
             gx, gz = self._to_ground(pts[:, 0], pts[:, 1], roi_w, roi_h)
@@ -555,34 +562,45 @@ class LaneDetector:
             ahead = np.abs(gx) < 0.4 * half
             if np.any(ahead):
                 preview = (_FAR_Z - float(np.min(gz[ahead]))) / (_FAR_Z - _BRAKE_Z)
-            push += self._crossing_push(rails, roi_w, roi_h, half)
+            crossing, approach = self._crossing_push(rails, roi_w, roi_h, half)
+            push += crossing
+            turn_in = self._cfg.turn_in_bias * crossing - self._cfg.wide_entry_bias * approach
             bias = self._cfg.edge_bias_max * float(np.clip(push, -1.0, 1.0))
         if len(ys) >= 2:
             gx2, gz2 = self._to_ground(np.array(xs), np.array(ys), roi_w, roi_h)
             i_near, i_far = int(np.argmin(gz2)), int(np.argmax(gz2))
-            heading = math.atan2(abs(gx2[i_far] - gx2[i_near]), max(gz2[i_far] - gz2[i_near], 1e-3))
-            preview = max(preview, heading / (0.25 * math.pi))
-        return bias, float(np.clip(preview, 0.0, 1.0))
+            angle = math.atan2(gx2[i_far] - gx2[i_near], max(gz2[i_far] - gz2[i_near], 1e-3))
+            heading = float(np.clip(angle / (0.25 * math.pi), -1.0, 1.0))
+            preview = max(preview, abs(heading))
+        return bias, float(np.clip(preview, 0.0, 1.0)), heading, turn_in
 
-    def _crossing_push(self, rails: list[np.ndarray], roi_w: int, roi_h: int, half: float) -> float:
-        """[-1, 1] push away from a border that crosses in front of the car (outer wall of a turn).
+    def _crossing_push(
+        self, rails: list[np.ndarray], roi_w: int, roi_h: int, half: float
+    ) -> tuple[float, float]:
+        """Return ([-1, 1] push, upcoming turn side) for a border crossing ahead (outer wall of a turn).
 
         The border runs from beside the car to the side the lane turns to, so steering starts
-        before the dashes at the near lookahead row have moved.
+        before the dashes at the near lookahead row have moved. While the border is still beyond
+        the turn-in distance the push is 0 and the side is reported, so a wide entry can be set up.
         """
-        best_z = _CROSS_Z
+        start_z, full_z = self._cfg.turn_in_start_z, self._cfg.turn_in_full_z
+        best_z = max(start_z, self._cfg.wide_entry_z)
         push = 0.0
+        approach = 0.0
         for rail in rails:
             gx, gz = self._to_ground(rail[:, 0], rail[:, 1], roi_w, roi_h)
             ahead = np.abs(gx) < 0.4 * half
             if not np.any(ahead) or gx.min() > -0.4 * half or gx.max() < 0.4 * half:
                 continue  # does not span the corridor
             z = float(np.min(gz[ahead]))
+            turn_side = -1.0 if gx[int(np.argmin(gz))] > 0.0 else 1.0
+            # The car's left turning circle is wider, so a left turn has to start farther out.
+            z -= self._cfg.turn_in_left_extra_z if turn_side < 0.0 else 0.0
             if z < best_z:
                 best_z = z
-                turn_side = -1.0 if gx[int(np.argmin(gz))] > 0.0 else 1.0
-                push = turn_side * min(1.0, (_CROSS_Z - z) / (_CROSS_Z - _BRAKE_Z))
-        return push
+                push = turn_side * float(np.clip((start_z - z) / (start_z - full_z), 0.0, 1.0))
+                approach = turn_side if z >= start_z else 0.0
+        return push, approach
 
     @staticmethod
     def _crosses_rail(rail_labels: np.ndarray, x0: float, y0: float, x1: float, y1: float) -> bool:
@@ -845,9 +863,16 @@ class LaneDetector:
         elif not used_border_fallback:
             self._learn_lane_half(rails, matched_ys, matched_xs, roi_w, roi_h)
         matched_count = min(len(matched_ys), num_bands)
-        edge_bias, preview_turn = self._edge_and_preview(rails, matched_ys, matched_xs, roi_w, roi_h)
+        edge_bias, preview_turn, heading, turn_in = self._edge_and_preview(
+            rails, matched_ys, matched_xs, roi_w, roi_h
+        )
+        if from_rail and len(matched_ys) < 2:  # only the aim point is known: use its bearing
+            bearing = math.atan2(rail_target_x - 0.5 * roi_w, self._cfg.focal_ratio * roi_w)
+            heading = float(np.clip(bearing / (0.25 * math.pi), -1.0, 1.0))
+        self._smoothed_heading += _HEADING_ALPHA * (heading - self._smoothed_heading)
         self._smoothed_bias += _BIAS_ALPHA * (edge_bias - self._smoothed_bias)
-        edge_bias = self._smoothed_bias
+        self._smoothed_turn_in += _TURN_IN_ALPHA * (turn_in - self._smoothed_turn_in)
+        edge_bias = self._smoothed_bias + self._smoothed_turn_in
         left_pts, right_pts = self._border_overlay(rails, roi_w, roi_y1, scale_x, scale_y)
 
         accepted = False
@@ -933,6 +958,7 @@ class LaneDetector:
                 right_border_points=right_pts,
                 edge_bias=edge_bias,
                 preview_turn=preview_turn,
+                preview_heading=self._smoothed_heading,
             )
 
         # Gap / dropout / unconfirmed jump handling: COASTING -> LOST
@@ -958,6 +984,7 @@ class LaneDetector:
                 right_border_points=right_pts,
                 edge_bias=edge_bias,
                 preview_turn=preview_turn,
+                preview_heading=self._smoothed_heading,
             )
 
         # Prolonged loss: decay smoothly to neutral

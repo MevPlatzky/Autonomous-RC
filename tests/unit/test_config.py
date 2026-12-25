@@ -206,3 +206,37 @@ def test_invalid_track_profile_values_rejected(
     raw["perception"]["profiles"]["dark_mat_white_dash"][key] = bad_value
     with pytest.raises(ValueError):
         load_config(_write_yaml(tmp_path, raw))
+
+
+def test_new_driving_fields_default_to_previous_behaviour(default_config: AppConfig) -> None:
+    control, perception = default_config.control, default_config.perception
+    assert (control.left_steer_gain, control.preview_steer_gain, control.lane_bias) == (1.0, 0.0, 0.0)
+    assert (control.speed_deadband, control.lost_hold_s) == (0.0, 0.0)
+    assert (perception.turn_in_bias, perception.wide_entry_bias) == (0.0, 0.0)
+
+
+@pytest.mark.parametrize(
+    ("section", "key", "bad_value"),
+    [
+        ("control", "left_steer_gain", 0.1),
+        ("control", "preview_steer_gain", -1.0),
+        ("control", "lane_bias", 0.9),
+        ("control", "speed_deadband", 1.0),
+        ("control", "lost_hold_s", 1.5),
+        ("control", "lost_hold_decay", 0.0),
+        ("control", "lost_hold_speed", 101.0),
+        ("control", "lost_hold_min_turn", 0.0),
+        ("perception", "turn_in_bias", 2.0),
+        ("perception", "turn_in_full_z", 4.5),
+        ("perception", "turn_in_left_extra_z", -0.1),
+        ("perception", "wide_entry_bias", 0.8),
+        ("perception", "wide_entry_z", 0.0),
+    ],
+)
+def test_invalid_driving_fields_rejected(
+    repo_root: Path, tmp_path: Path, section: str, key: str, bad_value: float
+) -> None:
+    raw = _read_raw_yaml(repo_root)
+    raw[section][key] = bad_value
+    with pytest.raises(ValueError):
+        load_config(_write_yaml(tmp_path, raw))

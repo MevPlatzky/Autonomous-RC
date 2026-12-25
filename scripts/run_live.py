@@ -104,7 +104,10 @@ class LiveSession:
         if lane.status == TrackingStatus.LOST:
             if self._lost_since is None:
                 self._lost_since = packet.timestamp
-            if packet.timestamp - self._lost_since > self._lost_timeout_s:
+            # The controller may bridge a loss inside a turn for up to lost_hold_s (<= 1 s, time-based);
+            # as soon as that window closes the timeout stops the car.
+            timed_out = packet.timestamp - self._lost_since > self._lost_timeout_s
+            if timed_out and not self._controller.holding_turn:
                 command = ControlCommand.stop()
                 if self.state == LiveState.RUNNING:
                     self.message = "lane lost - waiting for line"

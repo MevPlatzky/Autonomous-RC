@@ -122,3 +122,82 @@ def test_wifi_burst_does_not_kick_derivative(default_config: AppConfig) -> None:
         assert ctrl.last_debug is not None
         kicks.append(ctrl.last_debug.d_term)
     assert abs(kicks[0] - kicks[1]) < 1e-6
+
+
+def _hold_control(cfg: AppConfig):  # noqa: ANN202
+    return replace(
+        cfg.control, lost_hold_s=0.4, lost_hold_decay=0.7, lost_hold_speed=40.0, max_wheel_step=100.0, ki=0.0, kd=0.0
+    )
+
+
+def _drive_then_lose(ctrl: PidSpeedController, error: float, times: list[float]) -> list[tuple[float, float, bool]]:
+    for i in range(8):
+        ctrl.compute(_lane(error), timestamp=i * 0.04)
+    out = []
+    for t in times:
+        cmd = ctrl.compute(_lane(0.0, status=TrackingStatus.LOST), timestamp=0.32 + t)
+        out.append((cmd.wheel, cmd.speed, ctrl.holding_turn))
+    return out
+
+
+def test_lost_mid_turn_holds_direction_then_stops(default_config: AppConfig) -> None:
+    for error in (0.8, -0.8):
+        ctrl = PidSpeedController(_hold_control(default_config))
+        start, mid, end, after, stopped = _drive_then_lose(ctrl, error, [0.0, 0.2, 0.39, 0.5, 1.0])
+        side = 1.0 if error > 0 else -1.0
+        assert start[2] and mid[2] and end[2] and not after[2] and not stopped[2]
+        assert side * (start[0] - 50.0) >= side * (mid[0] - 50.0) >= side * (end[0] - 50.0) > 0.0
+        assert end[1] == 40.0
+        assert after[1] < default_config.control.lost_lane_speed
+        assert stopped[:2] == (50.0, 0.0)
+
+
+def test_lost_on_a_straight_never_invents_a_turn(default_config: AppConfig) -> None:
+    ctrl = PidSpeedController(_hold_control(default_config))
+    for i in range(8):
+        # One noisy frame right before the loss is not a turn.
+        ctrl.compute(_lane(0.9 if i == 7 else 0.01), timestamp=i * 0.04)
+    for i in range(20):
+        cmd = ctrl.compute(_lane(0.0, status=TrackingStatus.LOST), timestamp=0.32 + i * 0.04)
+        assert not ctrl.holding_turn
+        assert abs(cmd.wheel - 50.0) < 1e-6
+    assert cmd.speed == 0.0
+
+
+def test_hold_is_time_based_and_cleared_by_reset_and_reacquisition(default_config: AppConfig) -> None:
+    ctrl = PidSpeedController(_hold_control(default_config))
+    # A slow camera (two frames) must expire the window exactly like a fast one.
+    assert [h for _, _, h in _drive_then_lose(ctrl, 0.8, [0.0, 0.45])] == [True, False]
+    ctrl.compute(_lane(0.0), timestamp=1.0)
+    assert not ctrl.holding_turn
+    _drive_then_lose(ctrl, 0.8, [0.0])
+    ctrl.reset()
+    assert not ctrl.holding_turn
+    ctrl.compute(_lane(0.0, status=TrackingStatus.LOST), timestamp=5.0)
+    assert not ctrl.holding_turn
+
+
+def test_coasting_does_not_unwind_a_turn_when_hold_is_enabled(default_config: AppConfig) -> None:
+    ctrl = PidSpeedController(_hold_control(default_config))
+    for i in range(8):
+        turning = ctrl.compute(_lane(0.8), timestamp=i * 0.04)
+    coast = ctrl.compute(_lane(0.2, status=TrackingStatus.COASTING), timestamp=0.32)
+    assert coast.wheel == turning.wheel
+
+
+def test_left_gain_compensates_the_weaker_left_lock(default_config: AppConfig) -> None:
+    cfg = replace(default_config.control, kp=100.0, ki=0.0, kd=0.0, left_steer_gain=1.6, max_wheel_step=100.0)
+    right = PidSpeedController(cfg).compute(_lane(0.2), timestamp=0.0)
+    left = PidSpeedController(cfg).compute(_lane(-0.2), timestamp=0.0)
+    assert abs((right.wheel - 50.0) - 20.0) < 1e-6
+    assert abs((50.0 - left.wheel) - 32.0) < 1e-6
+
+
+def test_deadband_keeps_full_speed_for_small_errors_only(default_config: AppConfig) -> None:
+    cfg = replace(default_config.control, kp=50.0, kd=0.0, speed_deadband=0.2, speed_curve_power=1.0)
+    small = PidSpeedController(cfg).compute(_lane(0.1), timestamp=0.0)
+    large = PidSpeedController(cfg).compute(_lane(0.6), timestamp=0.0)
+    full = PidSpeedController(cfg).compute(_lane(1.0), timestamp=0.0)
+    assert small.speed == cfg.max_speed
+    assert cfg.min_speed < large.speed < cfg.max_speed
+    assert abs(full.speed - cfg.min_speed) < 1e-6

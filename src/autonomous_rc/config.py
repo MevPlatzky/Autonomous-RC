@@ -132,6 +132,13 @@ class PerceptionConfig:
     focal_ratio: float = 0.383
     edge_margin_ratio: float = 0.55
     edge_bias_max: float = 0.15
+    # Early turn-in when the outer border crosses ahead; distances are in camera heights (~5.2 cm).
+    turn_in_bias: float = 0.0
+    turn_in_start_z: float = 4.0
+    turn_in_full_z: float = 2.5
+    turn_in_left_extra_z: float = 0.0
+    wide_entry_bias: float = 0.0
+    wide_entry_z: float = 7.0
 
 
 @dataclass(frozen=True)
@@ -153,6 +160,15 @@ class ControlConfig:
     speed_curve_power: float
     preview_speed_weight: float = 0.5
     derivative_dt_min_s: float = 0.02
+    # Defaults below reproduce the plain PID behaviour for configs that do not set them.
+    left_steer_gain: float = 1.0
+    preview_steer_gain: float = 0.0
+    lane_bias: float = 0.0
+    speed_deadband: float = 0.0
+    lost_hold_s: float = 0.0
+    lost_hold_decay: float = 1.0
+    lost_hold_speed: float = 0.0
+    lost_hold_min_turn: float = 40.0
 
 
 @dataclass(frozen=True)
@@ -699,6 +715,22 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
     edge_bias_max = _optional_float(sec, "edge_bias_max", "perception", 0.15)
     if not (0.0 <= edge_bias_max <= 0.5):
         raise ValueError("'perception.edge_bias_max' must be in range [0, 0.5]")
+    turn_in_bias = _optional_float(sec, "turn_in_bias", "perception", 0.0)
+    if not (0.0 <= turn_in_bias <= 1.0):
+        raise ValueError("'perception.turn_in_bias' must be in range [0, 1]")
+    turn_in_start = _optional_float(sec, "turn_in_start_z", "perception", 4.0)
+    turn_in_full = _optional_float(sec, "turn_in_full_z", "perception", 2.5)
+    if not (0.0 < turn_in_full < turn_in_start <= 10.0):
+        raise ValueError("'perception' must satisfy 0 < turn_in_full_z < turn_in_start_z <= 10")
+    turn_in_left = _optional_float(sec, "turn_in_left_extra_z", "perception", 0.0)
+    if not (0.0 <= turn_in_left <= 5.0):
+        raise ValueError("'perception.turn_in_left_extra_z' must be in range [0, 5]")
+    wide_bias = _optional_float(sec, "wide_entry_bias", "perception", 0.0)
+    if not (0.0 <= wide_bias <= 0.5):
+        raise ValueError("'perception.wide_entry_bias' must be in range [0, 0.5]")
+    wide_z = _optional_float(sec, "wide_entry_z", "perception", 7.0)
+    if not (0.0 < wide_z <= 10.0):
+        raise ValueError("'perception.wide_entry_z' must be in range (0, 10]")
 
     return PerceptionConfig(
         working_width=working_width,
@@ -729,6 +761,12 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
         focal_ratio=focal_ratio,
         edge_margin_ratio=edge_margin,
         edge_bias_max=edge_bias_max,
+        turn_in_bias=turn_in_bias,
+        turn_in_start_z=turn_in_start,
+        turn_in_full_z=turn_in_full,
+        turn_in_left_extra_z=turn_in_left,
+        wide_entry_bias=wide_bias,
+        wide_entry_z=wide_z,
     )
 
 
@@ -784,6 +822,30 @@ def _parse_control(raw: dict[str, Any]) -> ControlConfig:
     deriv_dt_min = _optional_float(sec, "derivative_dt_min_s", "control", 0.02)
     if deriv_dt_min <= 0.0:
         raise ValueError("'control.derivative_dt_min_s' must be > 0")
+    left_gain = _optional_float(sec, "left_steer_gain", "control", 1.0)
+    if not (0.5 <= left_gain <= 3.0):
+        raise ValueError("'control.left_steer_gain' must be in range [0.5, 3]")
+    preview_steer = _optional_float(sec, "preview_steer_gain", "control", 0.0)
+    if not (0.0 <= preview_steer <= 100.0):
+        raise ValueError("'control.preview_steer_gain' must be in range [0, 100]")
+    lane_bias = _optional_float(sec, "lane_bias", "control", 0.0)
+    if not (-0.4 <= lane_bias <= 0.4):
+        raise ValueError("'control.lane_bias' must be in range [-0.4, 0.4]")
+    speed_deadband = _optional_float(sec, "speed_deadband", "control", 0.0)
+    if not (0.0 <= speed_deadband < 1.0):
+        raise ValueError("'control.speed_deadband' must be in range [0, 1)")
+    hold_s = _optional_float(sec, "lost_hold_s", "control", 0.0)
+    if not (0.0 <= hold_s <= 1.0):
+        raise ValueError("'control.lost_hold_s' must be in range [0, 1]")
+    hold_decay = _optional_float(sec, "lost_hold_decay", "control", 1.0)
+    if not (0.0 < hold_decay <= 1.0):
+        raise ValueError("'control.lost_hold_decay' must be in range (0, 1]")
+    hold_speed = _optional_float(sec, "lost_hold_speed", "control", 0.0)
+    if not (0.0 <= hold_speed <= 100.0):
+        raise ValueError("'control.lost_hold_speed' must be in range [0, 100]")
+    hold_min_turn = _optional_float(sec, "lost_hold_min_turn", "control", 40.0)
+    if not (0.0 < hold_min_turn <= 100.0):
+        raise ValueError("'control.lost_hold_min_turn' must be in range (0, 100]")
 
     return ControlConfig(
         kp=kp,
@@ -803,6 +865,14 @@ def _parse_control(raw: dict[str, Any]) -> ControlConfig:
         speed_curve_power=speed_curve_power,
         preview_speed_weight=preview_weight,
         derivative_dt_min_s=deriv_dt_min,
+        left_steer_gain=left_gain,
+        preview_steer_gain=preview_steer,
+        lane_bias=lane_bias,
+        speed_deadband=speed_deadband,
+        lost_hold_s=hold_s,
+        lost_hold_decay=hold_decay,
+        lost_hold_speed=hold_speed,
+        lost_hold_min_turn=hold_min_turn,
     )
 
 

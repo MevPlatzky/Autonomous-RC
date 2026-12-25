@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import time
 
 import cv2
@@ -296,3 +297,21 @@ def test_detection_is_independent_of_camera_resolution(default_config: AppConfig
         assert abs(r.lateral_error - results[0].lateral_error) < 0.05
         assert abs(r.preview_turn - results[0].preview_turn) < 0.1
         assert bool(r.left_border_points) == bool(results[0].left_border_points)
+
+
+def test_turn_in_and_wide_entry_are_signed_and_off_by_default(default_config: AppConfig) -> None:
+    base = default_config.perception
+    early = replace(base, turn_in_bias=0.4, turn_in_start_z=6.0, turn_in_full_z=4.0)
+    wide = replace(base, wide_entry_bias=0.2, wide_entry_z=9.0, turn_in_start_z=2.0, turn_in_full_z=1.0)
+    for flip, side in ((False, 1.0), (True, -1.0)):  # the frame shows a right turn
+        frame = _turn_frame()
+        frame = frame[:, ::-1].copy() if flip else frame
+        bias = {}
+        for name, cfg in (("base", base), ("early", early), ("wide", wide)):
+            detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
+            for i in range(12):
+                est = detector.detect(FramePacket(i * 0.04, i, frame))
+            bias[name] = side * est.edge_bias
+            assert side * est.preview_heading > 0.3
+        assert bias["early"] > bias["base"] + 0.2
+        assert bias["wide"] < bias["base"] - 0.1

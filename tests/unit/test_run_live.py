@@ -237,3 +237,38 @@ def test_dry_run_never_opens_a_socket_transport(live: Any, default_config: AppCo
     assert isinstance(backend._udp._transport, live.NullUdpTransport)
     args = live.build_parser().parse_args([])
     assert args.no_pause_on_lost is False and args.max_speed_cap == 35.0
+
+
+def _hold_cfg(cfg: AppConfig, hold_s: float = 0.6) -> AppConfig:
+    control = replace(
+        cfg.control, kp=200.0, lost_hold_s=hold_s, lost_hold_decay=0.8, lost_hold_speed=60.0
+    )
+    return replace(cfg, control=control)
+
+
+@pytest.mark.parametrize("pause_on_lost", [True, False])
+def test_turn_hold_is_bounded_capped_and_ends_stopped(
+    live: Any, default_config: AppConfig, pause_on_lost: bool
+) -> None:
+    session, _ = _session(live, _hold_cfg(default_config), pause_on_lost=pause_on_lost)
+    session.handle_key(ord(" "))
+    turn = make_white_board_frame(center_offset_px=70)
+    _feed(session, turn, 0, 8)
+    lost = _feed(session, BLANK, 8, 60)
+    assert any(c.wheel > 70.0 and c.speed == 35.0 for c in lost[7:15])  # held, below the speed cap
+    first_stop = next(i for i, c in enumerate(lost) if c == ControlCommand.stop())
+    # 6 coasting frames + 0.6 s hold, then the car stays stopped (frames are 0.04 s apart).
+    assert 6 + 13 <= first_stop <= 6 + 18
+    assert all(c == ControlCommand.stop() for c in lost[first_stop:])
+    assert session.state == (live.LiveState.PAUSED if pause_on_lost else live.LiveState.RUNNING)
+
+
+@pytest.mark.parametrize("key", ["x", " "])
+def test_estop_and_pause_override_the_turn_hold(live: Any, default_config: AppConfig, key: str) -> None:
+    session, _ = _session(live, _hold_cfg(default_config))
+    session.handle_key(ord(" "))
+    _feed(session, make_white_board_frame(center_offset_px=70), 0, 8)
+    held = _feed(session, BLANK, 8, 9)
+    assert session._controller.holding_turn and held[-1].speed > 0.0
+    session.handle_key(ord(key))
+    assert all(c == ControlCommand.stop() for c in _feed(session, BLANK, 17, 6))
