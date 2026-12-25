@@ -20,7 +20,7 @@ import time
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from autonomous_rc.web.gallery import Gallery
+from autonomous_rc.web.gallery import Gallery, GalleryBusy
 from autonomous_rc.web.session import REPO_ROOT, DriveSession, SessionError, SessionManager
 
 LOG = logging.getLogger(__name__)
@@ -83,7 +83,7 @@ class WebServer(ThreadingHTTPServer):
         assets_dir: Path | None = None,
     ) -> None:
         self.manager = manager
-        self.gallery = Gallery(manager.runs_dir)
+        self.gallery = Gallery(manager.runs_dir, manager.real_car_running)
         self.assets_dir = assets_dir if assets_dir is not None else REPO_ROOT / "assets"
         self.stream_slots = threading.BoundedSemaphore(MAX_STREAMS)
         super().__init__(address, Handler)
@@ -168,7 +168,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"runs": server.gallery.list_runs()})
         match = re.fullmatch(r"/api/runs/([^/]+)/(telemetry|thumb|play)", path)
         if match:
-            return self._run(match[1], match[2], query)
+            try:
+                return self._run(match[1], match[2], query)
+            except GalleryBusy:
+                return self._error(503, "car_is_driving")
         return self._error(404, "not_found")
 
     do_HEAD = do_GET
@@ -255,14 +258,19 @@ class Handler(BaseHTTPRequestHandler):
         hub = session.publisher
         hub.add_viewer(view)
         try:
-            seq = 0
+            seq, data = 0, b""
             while not hub.closed:
                 item = hub.next_jpeg(view, seq + (1 if half_rate else 0), timeout=1.0)
                 if item is None:
                     if self.server.manager.current is not session:
                         return
-                    continue
-                seq, data = item
+                    # No new picture (fault, pause): repeat the last one, or a harmless line break,
+                    # because only a write reveals that the client is gone.
+                    if not data:
+                        self.wfile.write(b"\r\n")
+                        continue
+                else:
+                    seq, data = item
                 self.wfile.write(
                     b"--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(data) + data + b"\r\n"
                 )
@@ -291,8 +299,10 @@ class Handler(BaseHTTPRequestHandler):
         session = manager.current
         try:
             if path == "/api/estop":  # first, and independent of the body
-                if session is not None:
-                    session.estop()
+                if session is None:
+                    return self._error(409, "no_session")
+                if not session.estop():
+                    return self._error(503, "stop_not_sent")
                 return self._json({"ok": True})
             try:
                 body = json.loads(raw or b"{}")
@@ -310,7 +320,8 @@ class Handler(BaseHTTPRequestHandler):
                 live = self._require(session)
                 if path == "/api/heartbeat":
                     return self._json({"ok": True, "owner": live.beat(client)})
-                live.submit(str(body.get("action")), client)
+                epoch = body.get("epoch")
+                live.submit(str(body.get("action")), client, epoch=epoch if type(epoch) is int else None)
                 return self._json({"ok": True, "state": live.snapshot()})
             return self._error(404, "not_found")
         except SessionError as exc:

@@ -23,7 +23,8 @@ const ERRORS = {
   stop_first: "קודם עוצרים את הרכב.", session_active: "כבר יש נסיעה פתוחה.", no_session: "הנסיעה נסגרה.",
   still_closing: "החיבור הקודם עדיין נסגר. נסו שוב בעוד כמה שניות.", busy: "אין תגובה מלולאת הנהיגה. נסו שוב.",
   not_connected: "אין חיבור לרכב.", track_missing: "תמונת המסלול חסרה בתיקייה reference/images.",
-  lap_unavailable: "אפשר לסמן הקפה רק בזמן נסיעה.",
+  stale_start: "לחיצת START התיישנה, כי בינתיים נשלחה עצירה. לחצו שוב.", shutting_down: "התוכנה נסגרת.",
+  car_is_driving: "אי אפשר לנגן הקלטות בזמן שהרכב האמיתי נוסע.", lap_unavailable: "אפשר לסמן הקפה רק בזמן נסיעה.",
 };
 
 async function api(path, body, extra = {}) {
@@ -146,14 +147,15 @@ function toast(text, ms = 3500) {
   clearTimeout(toast.timer);
   if (text) toast.timer = setTimeout(() => { $("toast").hidden = true; }, ms);
 }
-async function action(name) {
-  try { await api("/api/action", { action: name }); return true; } catch (err) { toast(explain(err)); return false; }
+async function action(name, extra) {
+  try { await api("/api/action", { action: name, ...extra }); return true; } catch (err) { toast(explain(err)); return false; }
 }
 function start() {
   if (pending === "start") return;
   pending = "start";
   // The request leaves first; the sound is decoration and nothing waits for it.
-  action("start").then(ok => { pending = null; if (!ok) Sound.silence(); });
+  // epoch: the server refuses this START if any stop was requested after the state we are looking at.
+  action("start", { epoch: state.epoch }).then(ok => { pending = null; if (!ok) Sound.silence(); });
   Sound.launch();
 }
 function pause() {
@@ -163,8 +165,10 @@ function pause() {
 }
 function estop() {
   localEstop = true;
-  const send = tries => api("/api/estop", {}, { keepalive: true }).catch(() => {
-    if (tries > 0) setTimeout(send, 150, tries - 1); else toast("ESTOP לא הגיע לשרת. כבו את הרכב ידנית!", 10000);
+  const send = tries => api("/api/estop", {}, { keepalive: true }).then(() => { if (tries < 8 && !state?.dry_run) toast("פקודת העצירה נשלחה. ודאו בעיניים שהרכב עצר."); }, err => {
+    if (err.code === "no_session") return;
+    toast("פקודת העצירה לא יצאה! ודאו בעיניים שהרכב עצר, ואם לא, כבו אותו ידנית.", 10000);
+    if (tries > 0) setTimeout(send, 150, tries - 1);
   });
   send(8);
   Sound.estop();
@@ -229,7 +233,8 @@ function arc(steer, offset) {
 function render(s) {
   const real = s.mode === "real", isRunning = s.state === "RUNNING" && s.phase === "open", race = s.race;
   $("status").dataset.s = s.status;
-  text("statusText", STATUS[s.status] || s.status);
+  text("statusText", (s.reconnecting ? "מתחבר מחדש…" : STATUS[s.status] || s.status) + (s.adv.record_error ? ", ההקלטה נכשלה" : ""));
+  $("dryChip").hidden = !s.dry_run;
   text("trackChip", real ? `רכב אמיתי, ${PROFILE_NAMES[s.profile] || ""}` : `${(TRACKS[s.track] || [s.track]).join(" ")}, ${s.direction.toUpperCase()}`);
   $("recChip").hidden = !s.recording;
   $("link").className = `chip link ${s.phase === "open" && s.state !== "FAULT" ? "ok" : "bad"}`;
@@ -255,7 +260,7 @@ function render(s) {
   const measured = race.progress !== null, dashes = $("dashes");
   if (dashes.dataset.m !== String(measured)) {
     dashes.dataset.m = measured; dashes.classList.toggle("off", !measured);
-    dashes.replaceChildren(...(measured ? Array.from({ length: DASHES }, () => el("i")) : [el("bdi", { textContent: "אין מדידת הקפות אוטומטית" })]));
+    dashes.replaceChildren(...(measured ? Array.from({ length: DASHES }, () => el("i")) : [el("bdi", { textContent: "הקפות: סימון ידני" })]));
   }
   if (measured) [...dashes.children].forEach((n, i) => { n.className = i < Math.floor(race.progress * DASHES) ? "on" : ""; });
   text("lapNow", race.elapsed ? `הקפה ${race.lap_elapsed.toFixed(1)}` : "");
@@ -267,39 +272,46 @@ function render(s) {
   $("startBtn").disabled = !(s.phase === "open" && (isRunning || s.state === "PAUSED"));
   $("startBtn").classList.toggle("go", !isRunning);
   veil(s);
-  if (isRunning && s.status === "lost" && s.speed === 0) toast(real ? "הקו אבד והרכב עצר. הוא ימשיך כשהקו יחזור." : "הקו אבד והרכב עצר. PAUSE ואז מרוץ חדש יחזירו אותו לזינוק.", 1500);
+  if (isRunning && s.status === "lost" && s.speed === 0) toast(real ? "הקו אבד ונשלחה פקודת עצירה. הרכב ימשיך כשהקו יחזור." : "הקו אבד והרכב עצר. PAUSE ואז מרוץ חדש יחזירו אותו לזינוק.", 1500);
   if (!$("adv").hidden) advanced(s);
 }
 
+// UDP gives no receipt, so the page never states that a real car has stopped, only what was sent.
+const stopText = s => s.dry_run ? "מצב DRY-RUN: שום פקודה לא נשלחת לרכב." : s.link_ok ? "פקודת עצירה נשלחת שוב ושוב. ודאו בעיניים שהרכב עצר."
+  : "פקודת העצירה לא יוצאת מהמחשב! ודאו שהרכב עצר, ואם לא, כבו אותו ידנית.";
 let veilAction = null, veilKey = "";
 function veil(s) {
   const real = s.mode === "real", laps = s.race.laps;
   const lapWord = laps === 1 ? "הקפה אחת" : `${laps} הקפות`;
   let main = "", sub = "", button = "START", act = start;
-  if (s.phase === "connecting") {
+  if (s.reconnecting) {
+    [main, button] = ["מתחבר מחדש…", ""];
+  } else if (s.phase === "connecting") {
     [main, button] = [real ? "מתחבר למצלמה של הרכב…" : "בונה את המסלול…", ""];
   } else if (s.phase !== "open") {
     [button, act] = ["לנסות שוב", retry];
-    main = real ? "אין חיבור לרכב" : "הנסיעה נסגרה";
+    main = s.phase === "error" ? "התרחשה תקלה והנסיעה הופסקה" : real ? "אין חיבור לרכב" : "הנסיעה נסגרה";
     if (s.phase === "unreachable") sub = "ודאו שהרכב דלוק ושהמחשב מחובר ל-Wi-Fi שלו (רשת בשם FPV).";
-    else if (s.phase === "error") sub = "התרחשה תקלה והרכב נעצר. הפרטים במצב מתקדם.";
+    else if (s.phase === "error") sub = (real ? `${stopText(s)}\n` : "") + "הפרטים במצב מתקדם.";
   } else if (s.state === "RUNNING") {
     button = "";
   } else if (s.state === "ESTOP") {
-    [main, button, act] = ["הרכב נעצר", "לשחרר את העצירה", () => action("rearm")];
-    sub = "השחרור לא מזיז את הרכב. אחריו צריך ללחוץ START.";
+    [main, button, act] = ["עצירת חירום", "לשחרר את העצירה", () => action("rearm")];
+    sub = (real ? `${stopText(s)}\n` : "") + "השחרור לא מזיז את הרכב. אחריו צריך ללחוץ START.";
   } else if (s.state === "FAULT") {
-    [main, button, act] = real ? ["התמונה מהרכב נקטעה והרכב נעצר", "להתחבר מחדש", () => action("rearm")]
+    [main, button, act] = real ? [s.link_ok ? "הקשר עם הרכב נקטע" : "אין קשר עם הרכב", "להתחבר מחדש", () => action("rearm")]
       : ["הרכב יצא מהלוח", "לחזור לקו הזינוק", () => action("rearm")];
+    if (real) sub = stopText(s);
   } else if (s.reason === "finish") {
     main = laps || !real ? `נגמר הזמן: ${lapWord} ב-60 שניות` : "נגמר הזמן: 60 שניות";
     if (s.race.lap_times.length) sub = `ההקפה המהירה: ${Math.min(...s.race.lap_times).toFixed(1)} שניות`;
     if (s.race.off_track) sub += `${sub ? "\n" : ""}יציאות מהנתיב: ${s.race.off_track}`;
   } else if (s.reason === "lost" || s.reason === "lost_found") {
-    main = "הקו אבד והרכב נעצר";
+    main = real ? "הקו אבד ונשלחה פקודת עצירה" : "הקו אבד והרכב נעצר";
     sub = s.reason === "lost" ? "החזירו את הרכב למסלול. כשהקו ייראה שוב, לחצו START." : "הקו נראה שוב. אפשר ללחוץ START.";
   } else if (s.reason === "deadman") {
-    main = "הרכב נעצר כי הקשר עם הדפדפן נקטע";
+    main = "הקשר עם הדפדפן נקטע ונשלחה פקודת עצירה";
+    if (real) sub = stopText(s);
   } else if (s.race.elapsed) {
     main = "בהשהיה";
   } else {
@@ -318,7 +330,7 @@ function veil(s) {
 async function retry() {
   const saved = store.get("rc-options");
   if (!saved) { location.hash = "#setup"; return; }
-  try { await openSession(JSON.parse(saved)); } catch (err) { toast(explain(err)); }
+  try { await api("/api/session/close", {}); await openSession(JSON.parse(saved)); } catch (err) { toast(explain(err)); }
 }
 const ADV = [["config", "config"], ["profile", "profile"], ["PID", null], ["lane", "lane"], ["confidence", "confidence"], ["lateral error", "lateral_error"],
   ["curvature", "curvature"], ["preview turn", "preview_turn"], ["edge bias", "edge_bias"], ["detect+PID+send ms", "detect_ms"], ["frame age ms", "frame_age_ms"],
@@ -364,10 +376,11 @@ document.addEventListener("keyup", e => { if (e.code === "Space" && ["drive", "s
 // Heartbeat: when it stops, the server pauses a real car within about 2 seconds.
 setInterval(() => {
   if (route !== "drive" || !state) return;
-  if (isOwner() && state.phase === "open") api("/api/heartbeat", {}).catch(() => {});
+  const watching = !(document.hidden && state.mode === "real"); // nobody sees the car: let the dead-man stop it
+  if (watching && isOwner() && state.phase === "open") api("/api/heartbeat", {}).catch(() => {});
   if (performance.now() - lastEvent > 2500) {
     $("status").dataset.s = "disconnected"; text("statusText", STATUS.disconnected); $("link").className = "chip link bad";
-    toast(state.mode === "real" ? "אין קשר לשרת. הרכב נעצר לבד אחרי שתי שניות." : "אין קשר לשרת.", 1500);
+    toast(state.mode === "real" ? "אין קשר לשרת. ודאו בעיניים שהרכב עצר, ואם לא, כבו אותו ידנית." : "אין קשר לשרת.", 1500);
     if (events && events.readyState === EventSource.CLOSED) enterDrive();
   }
 }, 500);
@@ -409,7 +422,7 @@ const Player = (() => {
     const mine = abort = new AbortController();
     try {
       const res = await fetch(`/api/runs/${encodeURIComponent(name)}/play?view=${rview()}&t=${from.toFixed(2)}${still ? "&still=1" : ""}`, { signal: mine.signal });
-      if (!res.ok) throw new Error("video");
+      if (!res.ok) throw Object.assign(new Error("video"), { code: (await res.json()).error });
       const reader = res.body.getReader();
       let buf = new Uint8Array(0), shown = 0;
       for (;;) {
@@ -433,7 +446,8 @@ const Player = (() => {
       text("playMsg", "אי אפשר לפתוח את הסרטון הזה.");
     } catch (err) {
       if (err.name === "AbortError") return;
-      setPlaying(false); $("playMsg").hidden = false; text("playMsg", "אי אפשר לפתוח את הסרטון הזה.");
+      setPlaying(false); $("playMsg").hidden = false;
+      text("playMsg", err.code === "car_is_driving" ? ERRORS.car_is_driving : "אי אפשר לפתוח את הסרטון הזה.");
     }
   }
   function setPlaying(v) { playing = v; text("playBtn", v ? "עצור" : "נגן"); }

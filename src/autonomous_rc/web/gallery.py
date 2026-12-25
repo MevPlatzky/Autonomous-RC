@@ -5,7 +5,7 @@ Recordings use the mp4v codec, which browsers cannot play, so frames are decoded
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 import csv
 from datetime import datetime
 import json
@@ -29,9 +29,15 @@ MAX_CHART_POINTS = 1600
 FRAME_HEADER = struct.Struct(">If")  # JPEG length, video time in seconds
 
 
+class GalleryBusy(Exception):
+    """Video decoding is refused while a real car is moving, so the CPU stays with the control loop."""
+
+
 class Gallery:
-    def __init__(self, runs_dir: Path) -> None:
+    def __init__(self, runs_dir: Path, driving: Callable[[], bool] = lambda: False) -> None:
         self._dir = runs_dir
+        self._driving = driving
+        self._decode_lock = threading.Lock()  # one thumbnail at a time, however many clients ask
         self._lock = threading.Lock()
         self._cache: dict[tuple[str, float], Any] = {}
 
@@ -94,7 +100,10 @@ class Gallery:
 
         rows = self._telemetry(path)
         meta = self._meta(path)
-        duration = rows[-1][0] - rows[0][0] if len(rows) > 1 else self._video_seconds(next(iter(views.values())))
+        try:
+            duration = rows[-1][0] - rows[0][0] if len(rows) > 1 else self._video_seconds(next(iter(views.values())))
+        except GalleryBusy:
+            duration = None
         moving = [r[3] for r in rows if r[3] > 0.0]
         return {
             "name": name,
@@ -144,7 +153,7 @@ class Gallery:
             finally:
                 cap.release()
 
-        return self._cached(file, "thumb", make)
+        return self._decoded(file, "thumb", make)
 
     def play(self, name: str, view: str, start_s: float, speed: float, still: bool) -> Iterator[bytes] | None:
         """Yield FRAME_HEADER + JPEG chunks paced in real time, or None if there is no such video."""
@@ -152,16 +161,20 @@ class Gallery:
         file = self._views(path).get(view) if path is not None else None
         if path is None or file is None:
             return None
+        if self._driving():
+            raise GalleryBusy
         cap = cv2.VideoCapture(str(file))
         if not cap.isOpened():
             cap.release()
             return None
         # Row i of telemetry.csv belongs to video frame i, so its clock is the true one.
         times = [r[0] for r in self._telemetry(path)]
-        return self._frames(cap, times, start_s, speed, still)
+        return self._frames(cap, self._driving, times, start_s, speed, still)
 
     @staticmethod
-    def _frames(cap: Any, times: list[float], start_s: float, speed: float, still: bool) -> Iterator[bytes]:
+    def _frames(
+        cap: Any, driving: Callable[[], bool], times: list[float], start_s: float, speed: float, still: bool
+    ) -> Iterator[bytes]:
         try:
             fps = cap.get(cv2.CAP_PROP_FPS)
             fps = fps if math.isfinite(fps) and fps > 0.0 else 25.0
@@ -179,7 +192,7 @@ class Gallery:
                     index += 1
                 cap.set(cv2.CAP_PROP_POS_FRAMES, index)
             base, wall = time_of(index), time.monotonic()
-            while True:
+            while not driving():
                 ok, image = cap.read()
                 if not ok:
                     return
@@ -237,7 +250,16 @@ class Gallery:
             finally:
                 cap.release()
 
-        return self._cached(file, "dur", probe)
+        return self._decoded(file, "dur", probe)
+
+    def _decoded(self, file: Path, kind: str, make: Any) -> Any:
+        def guarded() -> Any:
+            with self._decode_lock:
+                if self._driving():
+                    raise GalleryBusy
+                return make()
+
+        return self._cached(file, kind, guarded)
 
     def _cached(self, file: Path, kind: str, make: Any) -> Any:
         """Memoize by path and mtime, so a run that is still being written is re-read."""

@@ -88,7 +88,9 @@ class SessionOptions:
 class _Request:
     action: str
     client: str
+    epoch: int | None = None
     done: threading.Event = field(default_factory=threading.Event)
+    taken: bool = False  # the control thread began applying it (guarded by DriveSession._lock)
     error: str | None = None
 
 
@@ -120,6 +122,7 @@ class DriveSession:
         runs_dir: Path,
         config_name: str = "",
         deadman_s: float | None = None,
+        dry_run: bool = False,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.options = options
@@ -127,12 +130,18 @@ class DriveSession:
         self._cfg = cfg
         self._build_live = build_live
         self._config_name = config_name
+        self._dry_run = dry_run
         self._deadman_s = deadman_s if deadman_s is not None else (
             REAL_DEADMAN_S if options.mode == "real" else SIM_DEADMAN_S
         )
         self._clock = clock
-        self._lock = threading.Lock()  # guards _requests and owner only
+        self._lock = threading.Lock()  # guards _requests and _epoch
         self._requests: deque[_Request] = deque()
+        # Bumped by every stop. START must quote the current value, so a START that was delayed on
+        # the network and arrives after a PAUSE can never move the car.
+        self._epoch = 0
+        self._was_running = False
+        self._reconnecting = False
         self._stop = threading.Event()
         self._estop = threading.Event()
         self._beat = clock()
@@ -172,20 +181,31 @@ class DriveSession:
         self._beat = self._clock()
         return True
 
-    def estop(self) -> None:
-        """Stop now, from any thread and any state, without waiting for the control loop."""
+    def estop(self) -> bool:
+        """Stop now, from any thread and any state, without waiting for the control loop.
+
+        Returns whether the stop packets left this computer (UDP cannot confirm that they arrived).
+        """
         self._estop.set()
         with self._lock:
+            self._epoch += 1
             pending = list(self._requests)
             self._requests.clear()
         for req in pending:
             req.error = "estop"
             req.done.set()
         live = self._live
-        if live is not None:
-            live.backend.emergency_stop()
+        if live is None:
+            return False
+        backend = live.backend
+        try:
+            backend.emergency_stop()
+        except Exception:
+            LOG.exception("emergency stop failed")
+            return False
+        return bool(getattr(backend, "link_ok", True))
 
-    def submit(self, action: str, client: str, timeout: float = 2.0) -> None:
+    def submit(self, action: str, client: str, timeout: float = 2.0, *, epoch: int | None = None) -> None:
         if action not in ACTIONS:
             raise SessionError("bad_action", 400)
         snap = self.snapshot()
@@ -194,13 +214,23 @@ class DriveSession:
         # Anyone may stop the car; only the controlling browser may do more while it is moving.
         if action != "pause" and snap["state"] == "RUNNING" and client != self.owner:
             raise SessionError("not_owner")
-        req = _Request(action, client)
+        req = _Request(action, client, epoch)
         with self._lock:
+            if self._stop.is_set():
+                raise SessionError("not_connected")
             if self._estop.is_set():
                 raise SessionError("estop")
+            if action == "pause":
+                self._epoch += 1  # before queueing: it already outdates any START still on its way
+            elif action == "start" and epoch != self._epoch:
+                raise SessionError("stale_start")
             self._requests.append(req)
         if not req.done.wait(timeout):
-            req.error = "expired"  # the control thread skips it, so a late START can never fire
+            with self._lock:
+                if not req.taken:
+                    req.error = "expired"  # the control thread skips it, so a late START can never fire
+            if req.taken and action == "rearm":
+                return  # still reconnecting: the snapshot says so, and later how it ended
             raise SessionError("busy", 503)
         if req.error is not None:
             raise SessionError(req.error)
@@ -223,11 +253,13 @@ class DriveSession:
                 live.open()
                 self._phase = "open"
                 self._loop(live)
-        except ConnectionError as exc:
-            final, self._error = "unreachable", str(exc)
         except Exception as exc:
-            LOG.exception("control loop failed")
-            final, self._error = "error", f"{type(exc).__name__}: {exc}"
+            if isinstance(exc, ConnectionError) and self._phase == "connecting":
+                final, self._error = "unreachable", str(exc)
+            else:
+                LOG.exception("control loop failed")
+                final, self._error = "error", f"{type(exc).__name__}: {exc}"
+                self._hold_stopped(live)
         finally:
             if live is not None:
                 try:
@@ -238,6 +270,17 @@ class DriveSession:
             self._command = ControlCommand.stop()
             self._finish_recording()
             self.publisher.close()
+            self._refresh()
+
+    def _hold_stopped(self, live: Any) -> None:
+        """After a crash keep the link open: the backend repeats neutral and ESTOP still works."""
+        self._phase = "error"
+        self._command = ControlCommand.stop()
+        self._refresh()
+        if live is None:
+            return
+        live.backend.emergency_stop()
+        while not self._stop.wait(0.2):
             self._refresh()
 
     def _loop(self, live: Any) -> None:
@@ -309,7 +352,8 @@ class DriveSession:
                 if not self._requests:
                     return
                 req = self._requests.popleft()
-            if req.error is None:
+                req.taken = req.error is None
+            if req.taken:
                 try:
                     req.error = self._apply(live, req)
                 except Exception as exc:
@@ -327,6 +371,9 @@ class DriveSession:
                 return None
             if state != "PAUSED":
                 return "rearm_first"
+            with self._lock:
+                if req.epoch != self._epoch:
+                    return "stale_start"
             if self._race.finished:
                 self._reset_race(live)
             self.owner = req.client
@@ -343,7 +390,12 @@ class DriveSession:
         elif req.action == "rearm":
             if state not in ("ESTOP", "FAULT"):
                 return None
-            live.handle_key(_KEY["rearm"])
+            self._reconnecting = state == "FAULT"
+            self._refresh()
+            try:
+                live.handle_key(_KEY["rearm"])
+            finally:
+                self._reconnecting = False
             if live.state.value != "PAUSED":
                 return "rearm_failed"
             self._reason = "ready"
@@ -438,6 +490,8 @@ class DriveSession:
 
     # --- snapshot
     def _status(self, state: str) -> str:
+        if self._reconnecting:
+            return "connecting"
         if self._phase != "open":
             return {"connecting": "connecting"}.get(self._phase, "disconnected")
         if state == "ESTOP":
@@ -453,6 +507,11 @@ class DriveSession:
         return "tracking"
 
     def _refresh(self) -> None:
+        running = self._live is not None and self._phase == "open" and self._live.state.value == "RUNNING"
+        if self._was_running and not running:
+            with self._lock:
+                self._epoch += 1
+        self._was_running = running
         self._snapshot = self._build_snapshot()
 
     def _build_snapshot(self) -> dict[str, Any]:
@@ -495,6 +554,10 @@ class DriveSession:
             "state": state,
             "status": self._status(state),
             "reason": self._reason,
+            "epoch": self._epoch,
+            "reconnecting": self._reconnecting,
+            "dry_run": self._dry_run,
+            "link_ok": bool(getattr(backend, "link_ok", True)),
             "error": self._error if self._phase != "open" else getattr(backend, "fault_reason", None),
             "mode": o.mode,
             "track": o.track,
@@ -542,6 +605,7 @@ class SessionManager:
         self._lock = threading.Lock()
         self._current: DriveSession | None = None
         self._closing: list[DriveSession] = []
+        self._shut_down = False
 
     @property
     def config_path(self) -> Path:
@@ -550,6 +614,12 @@ class SessionManager:
     @property
     def current(self) -> DriveSession | None:
         return self._current
+
+    def real_car_running(self) -> bool:
+        session = self._current
+        if session is None or session.options.mode != "real":
+            return False
+        return bool(session.snapshot()["state"] == "RUNNING")
 
     def tracks(self) -> list[dict[str, Any]]:
         manifest = REPO_ROOT / "sim_tracks.yaml"
@@ -572,8 +642,12 @@ class SessionManager:
         except (OSError, ValueError) as exc:
             raise SessionError(f"config: {exc}", 500) from exc
         with self._lock:
+            if self._shut_down:
+                raise SessionError("shutting_down", 503)
             if self._current is not None and self._current.alive:
-                raise SessionError("session_active")
+                if self._current.snapshot()["phase"] != "error":
+                    raise SessionError("session_active")
+                self._current.close()  # crashed: it only kept the car stopped until now
             self._closing = [s for s in self._closing if s.alive]
             if self._closing:  # e.g. a camera connection attempt that has not returned yet
                 raise SessionError("still_closing")
@@ -584,6 +658,7 @@ class SessionManager:
                 owner=client,
                 runs_dir=self.runs_dir,
                 config_name=self.config_path.name,
+                dry_run=self.dry_run and options.mode == "real",
             )
             self._current = session
             session.start_thread()
@@ -598,7 +673,9 @@ class SessionManager:
             session.close(wait_s)
 
     def shutdown(self) -> None:
-        """Stop burst first, then let the recorder finish its files."""
+        """Refuse new sessions, send the stop burst, then let the recorder finish its files."""
+        with self._lock:
+            self._shut_down = True
         self.close(wait_s=4.0)
         for session in self._closing:
             session.join(2.0)

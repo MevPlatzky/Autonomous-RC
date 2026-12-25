@@ -75,7 +75,7 @@ legend { padding: 0; margin-bottom: 8px; font-weight: 600; color: var(--dim); }
 .seg label:last-of-type span { border-radius: 8px 0 0 8px; border-right: 0; }
 .seg input:checked + span { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 .seg input:focus-visible + span, .tracks input:focus-visible + span { outline: 3px solid var(--yellow); outline-offset: 2px; }
-.seg.mini span { min-height: 40px; font-size: 15px; }
+.seg.mini span { min-height: 44px; font-size: 15px; }
 .sw { width: 16px; height: 16px; border-radius: 3px; border: 1px solid #0006; }
 .sw.white { background: var(--white); } .sw.pink { background: var(--pink); }
 #trackList { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
@@ -120,6 +120,8 @@ input[type=range] { flex: 1; min-width: 0; height: 32px; accent-color: var(--yel
 .status[data-s=estop] { background: var(--red); } .status[data-s=estop] i, .status[data-s=disconnected] i { background: #fff; }
 .chip { display: inline-flex; align-items: center; gap: 8px; color: var(--dim); font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chip.rec { color: #ff8d95; }
+.chip.dry { flex: none; color: var(--bg); background: var(--white); border-radius: 5px; padding: 3px 9px; font-weight: 700; }
+.status { min-width: 0; } .status span { overflow: hidden; text-overflow: ellipsis; }
 .link.ok i { background: var(--green); } .link.bad i { background: var(--red); }
 
 .veil { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; text-align: center;
@@ -202,9 +204,9 @@ table { width: 100%; border-collapse: collapse; font: 14px var(--num); direction
   .warn { padding: 6px 10px; font-size: 14px; } .check { font-size: 15px; }
 
   #drive { gap: 7px; padding: calc(6px + var(--st)) calc(8px + var(--sr)) calc(8px + var(--sb)) calc(8px + var(--sl));
-    grid-template-columns: 148px minmax(0, 1fr) 148px; grid-template-rows: 40px minmax(0, 1fr) 36px 50px;
+    grid-template-columns: 148px minmax(0, 1fr) 148px; grid-template-rows: 44px minmax(0, 1fr) 36px 50px;
     grid-template-areas: "top top top" "speed video steer" "start video estop" "start race estop"; }
-  .topbar { gap: 8px; } .topbar .btn { min-height: 40px; padding: 0 11px; font-size: 14px; } .status { height: 36px; font-size: 15px; padding: 0 12px; } .chip { font-size: 13px; }
+  .topbar { gap: 8px; } .topbar .btn { padding: 0 11px; font-size: 14px; } .status { height: 36px; font-size: 15px; padding: 0 12px; } .chip { font-size: 13px; }
   #startBtn, #estopBtn { font-size: 26px; } #startBtn kbd, #estopBtn kbd, .setup-go kbd { display: none; }
   .speed, .steer { padding: 9px; } .speed { gap: 7px; } .steer { gap: 5px; }
   .label { font-size: 14px; } .label small { font-size: 11px; } .digits { font-size: clamp(50px, 17vh, 72px); } .leds { gap: 2px; } .leds i { height: 14px; }

@@ -20,7 +20,7 @@ from autonomous_rc.backends.physical import PhysicalCarBackend
 from autonomous_rc.config import AppConfig
 from autonomous_rc.hardware.protocol import UdpCommandClient
 from autonomous_rc.hardware.rtsp_reader import LatestFrameGrabber
-from autonomous_rc.web import session as web_session
+from autonomous_rc.web import gallery as web_gallery, session as web_session
 from autonomous_rc.web.server import WebServer, host_allowed
 from autonomous_rc.web.session import SessionManager, default_config_path, load_run_live
 from conftest import FakeVideoCapture, MockUdpTransport, make_synthetic_mp4, make_white_board_frame
@@ -57,7 +57,10 @@ class Api:
         return status, json.loads(data)
 
     def action(self, name: str, client: str = CLIENT) -> tuple[int, Any]:
-        return self.post("/api/action", {"action": name}, client)
+        body: dict[str, Any] = {"action": name}
+        if name == "start":
+            body["epoch"] = self.state().get("epoch")
+        return self.post("/api/action", body, client)
 
     def state(self) -> Any:
         return self.get("/api/state")[1]
@@ -237,6 +240,156 @@ def test_control_loop_crash_stops_the_car(serve: Callable[..., Api]) -> None:
     state = api.wait(lambda s: s["phase"] == "error")
     assert "detector bug" in state["error"]
     assert car.packets()[-10:] == [NEUTRAL] * 10
+    car.transport.clear()  # the link stays open, so neutral is repeated and ESTOP still sends
+    time.sleep(0.2)
+    assert car.packets() and set(car.packets()) == {NEUTRAL}
+    assert api.post("/api/estop") == (200, {"ok": True})
+    assert api.post("/api/session", REAL)[0] == 201  # a retry replaces the crashed session
+
+
+def _net_down(payload: bytes, address: tuple[str, int]) -> None:
+    raise OSError(10051, "network unreachable")
+
+
+def test_send_error_becomes_a_fault_and_estop_reports_what_was_sent(serve: Callable[..., Api]) -> None:
+    api, car = _open_real(serve)
+    deliver = car.transport.send
+    with Heart(api):
+        api.action("start")
+        api.wait(lambda s: s["speed"] > 0)
+        car.transport.send = _net_down  # type: ignore[method-assign]
+        state = api.wait(lambda s: s["state"] == "FAULT")
+        assert state["phase"] == "open" and state["link_ok"] is False and state["speed"] == 0
+        assert api.post("/api/estop") == (503, {"ok": False, "error": "stop_not_sent"})
+        car.transport.clear()
+        car.transport.send = deliver  # type: ignore[method-assign]
+        api.wait(lambda s: s["link_ok"])
+        time.sleep(0.2)
+        assert len(car.packets()) >= 2 and set(car.packets()) == {NEUTRAL}
+        assert api.post("/api/estop") == (200, {"ok": True})
+
+
+@pytest.mark.parametrize("stopper", ["pause", "estop"])
+def test_start_that_arrives_after_a_stop_is_refused(serve: Callable[..., Api], stopper: str) -> None:
+    api, car = _open_real(serve)
+    seen = api.state()["epoch"]  # START is pressed now, but the packet is delayed...
+    if stopper == "pause":
+        assert api.action("pause")[0] == 200  # ...and overtaken by the stop
+    else:
+        api.post("/api/estop")
+        api.wait(lambda s: s["reason"] == "estop")
+        assert api.action("rearm")[0] == 200
+    for body in ({"action": "start", "epoch": seen}, {"action": "start"}):
+        assert api.post("/api/action", body) == (409, {"ok": False, "error": "stale_start"})
+    time.sleep(0.2)
+    assert api.state()["state"] == "PAUSED" and not car.moving()
+    assert api.action("start")[0] == 200
+
+
+def test_no_session_or_start_once_shutdown_began(serve: Callable[..., Api]) -> None:
+    api, car = _open_real(serve)
+    manager = api.server.manager
+    session = manager.current
+    assert session is not None
+    draining, release = threading.Event(), threading.Event()
+    session.publisher.join = lambda timeout: (draining.set(), release.wait(5.0))  # type: ignore[assignment,func-returns-value]
+    stopper = threading.Thread(target=manager.shutdown)
+    stopper.start()
+    assert draining.wait(5.0)
+    assert api.post("/api/session", REAL) == (503, {"ok": False, "error": "shutting_down"})
+    assert api.action("start")[0] == 409
+    with pytest.raises(web_session.SessionError):
+        session.submit("start", CLIENT, epoch=session.snapshot()["epoch"])
+    release.set()
+    stopper.join()
+    assert car.packets()[-1] == NEUTRAL and not car.moving()
+
+
+def test_slow_reconnect_is_shown_as_reconnecting(
+    serve: Callable[..., Api], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cars: list[FakeCar] = []
+    gate = threading.Event()
+
+    def factory(cfg: AppConfig) -> PhysicalCarBackend:
+        cars.append(FakeCar())
+        if len(cars) > 1:
+            gate.wait(5.0)
+        return cars[-1](cfg)
+
+    api = serve(real_backend_factory=factory)
+    api.post("/api/session", REAL)
+    api.wait(lambda s: s["phase"] == "open" and s["fps"] > 0)
+    cars[0].capture.release()  # the video ends
+    api.wait(lambda s: s["state"] == "FAULT")
+    session = api.server.manager.current
+    assert session is not None
+    session.submit("rearm", CLIENT, timeout=0.2)  # no exception although it is not done yet
+    state = api.state()
+    assert state["reconnecting"] and state["status"] == "connecting"
+    gate.set()
+    state = api.wait(lambda s: s["state"] == "PAUSED")
+    assert not state["reconnecting"] and not cars[1].moving()
+
+
+def test_viewers_that_leave_during_a_fault_free_their_slots(serve: Callable[..., Api]) -> None:
+    api, car = _open_real(serve)
+    car.capture.release()
+    api.wait(lambda s: s["state"] == "FAULT")
+    free = api.server.stream_slots._value
+    for _ in range(4):
+        with socket.create_connection(("127.0.0.1", api.port)) as viewer:
+            viewer.sendall(b"GET /stream/live HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            assert viewer.recv(300)
+    deadline = time.monotonic() + 5.0
+    while api.server.stream_slots._value < free and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert api.server.stream_slots._value == free
+
+
+def test_gallery_does_not_decode_while_the_real_car_drives(serve: Callable[..., Api], tmp_path: Path) -> None:
+    api, _ = _open_real(serve)
+    make_synthetic_mp4(tmp_path / "runs" / "live_20261225_023028" / "original.mp4")
+    base = "/api/runs/live_20261225_023028"
+    with Heart(api):
+        api.action("start")
+        api.wait(lambda s: s["state"] == "RUNNING")
+        assert api.raw("GET", f"{base}/thumb")[0] == 503
+        assert api.raw("GET", f"{base}/play?view=original")[0] == 503
+        assert len(api.get("/api/runs")[1]["runs"]) == 1  # the list itself still works
+        api.action("pause")
+    assert api.raw("GET", f"{base}/thumb")[0] == 200
+
+
+def test_thumbnails_are_decoded_one_at_a_time(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for i in range(4):
+        make_synthetic_mp4(tmp_path / f"live_20261225_02302{i}" / "original.mp4")
+    active, peak = 0, 0
+    lock = threading.Lock()
+
+    def slow_encode(image: Any, max_width: int = 0) -> bytes:
+        nonlocal active, peak
+        with lock:
+            active += 1
+            peak = max(peak, active)
+        time.sleep(0.03)
+        with lock:
+            active -= 1
+        return b"jpeg"
+
+    monkeypatch.setattr(web_gallery, "encode_jpeg", slow_encode)
+    gallery = web_gallery.Gallery(tmp_path)
+    threads = [threading.Thread(target=gallery.thumbnail, args=(f"live_20261225_02302{i}",)) for i in range(4)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert peak == 1
+
+
+def test_dry_run_is_visible_in_the_state(serve: Callable[..., Api]) -> None:
+    api = serve(real_backend_factory=FakeCar(), dry_run=True)
+    assert api.post("/api/session", REAL)[1]["state"]["dry_run"] is True
 
 
 def test_unreachable_car_is_reported_and_a_simulator_can_follow(serve: Callable[..., Api]) -> None:
@@ -250,7 +403,7 @@ def test_unreachable_car_is_reported_and_a_simulator_can_follow(serve: Callable[
     state = api.wait(lambda s: s["phase"] == "unreachable")
     assert state["status"] == "disconnected"
     assert api.action("start") == (409, {"ok": False, "error": "not_connected"})
-    assert api.post("/api/estop")[0] == 200
+    assert api.post("/api/estop")[0] == 503  # the link is closed: do not pretend a stop was sent
     assert api.post("/api/session", {**SIM, "record": False})[0] == 201
 
 
@@ -346,7 +499,7 @@ def test_cross_origin_and_header_less_posts_are_refused(serve: Callable[..., Api
     assert api.post("/api/heartbeat", **{"Content-Type": "text/plain"})[0] == 403
     assert api.raw("POST", "/api/session", b"{}", {"Content-Type": "application/json"})[0] == 403
     assert api.raw("GET", "/api/action")[0] == 404
-    assert api.post("/api/estop", Origin=f"http://127.0.0.1:{api.port}")[0] == 200
+    assert api.post("/api/estop", Origin=f"http://127.0.0.1:{api.port}")[1]["error"] == "no_session"
     assert api.state()["phase"] == "none"
     assert host_allowed("192.168.1.7:8000") and host_allowed("[::1]:8000") and not host_allowed("evil.example:8000")
 
