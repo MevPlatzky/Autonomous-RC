@@ -16,6 +16,10 @@ class FramePacket:
     timestamp: float
     frame_idx: int
     image: np.ndarray
+    # Live camera only, milliseconds: wait + decode, colour conversion, time spent waiting for the control thread.
+    grab_ms: float | None = None
+    convert_ms: float | None = None
+    queue_ms: float | None = None
 
 
 @dataclass(frozen=True)

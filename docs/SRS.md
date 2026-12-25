@@ -33,7 +33,7 @@ Given a live FPV video stream from a mini Wi-Fi RC car, autonomously compute nor
 - **FR-005 (Smoke-Test Reverse)**: Provide `PhysicalCarBackend.send_reverse_smoke_test()` strictly for manual hardware verification without lowering autonomous `ControlCommand.speed` below `0.0`.
 - **FR-006 (Ultra-Low-Latency Capture)**: Configure OpenCV/FFmpeg RTSP low-latency flags, support optional sub-stream selection, and run a continuous **Latest-Frame-Only** background thread discarding stale frames.
 - **FR-007 (Protocol Encoding & Keep-Alive)**: Isolate UDP packet encoding, steering/throttle polarity inversion, XOR checksum, and ~20 Hz keep-alive inside `src/autonomous_rc/hardware/protocol.py`.
-- **FR-008 (Fail-Safe Watchdog)**: Automatically dispatch a repeated neutral-stop burst (`speed=0.0`, `wheel=50.0`) on >500 ms frame stall, stream disconnect, Emergency Stop, unhandled exception, or close.
+- **FR-008 (Fail-Safe Watchdog)**: Automatically dispatch a repeated neutral-stop burst (`speed=0.0`, `wheel=50.0`) on a frame or link stall longer than `safety.stall_hold_s` (0.3 s), Emergency Stop, unhandled exception, or close.
 - **FR-009 (Battery Status Indicator)**: Report discrete `Full` / `Medium` / `Empty` states using configurable active-runtime thresholds with reset support and a `telemetry_provider` hook.
 - **FR-010 (Offline Video Playback)**: Implement `VideoFileBackend` for sequential `.mp4` playback with `fallback_fps`, clean `None` EOF, descriptive missing-file errors, and non-actuating command handling.
 - **FR-011 (Single-Source Config)**: Centralize all tunable parameters in `config.yaml`, validated on load by `src/autonomous_rc/config.py`.
@@ -66,7 +66,7 @@ Given a live FPV video stream from a mini Wi-Fi RC car, autonomously compute nor
 - **NFR-007 (Configurable Contrast / Calibration)**: Segmentation MUST rely on configurable contrast/polarity modes or fast color-sampling calibration stored in `config.yaml` and adjustable from the operator Web UI for rapid classroom setup.
 
 ### 3.3 Safety & Reliability
-- **NFR-008 (Fail-Safe Timeout <= 500 ms)**: Frame stalls > 500 ms, stream disconnects, Emergency Stop, unhandled exceptions, or backend closure MUST dispatch repeated neutral-stop packets (`speed=0.0`, `wheel=50.0`).
+- **NFR-008 (Fail-Safe Timeout <= 500 ms)**: A stall of video or commands longer than 0.3 s puts the car in neutral (`WAITING`) and driving resumes by itself when fresh pictures return; silence longer than `safety.stall_fault_s` (3.5 s) latches a fault that needs a manual reconnect. Stalls, Emergency Stop, unhandled exceptions, or backend closure MUST dispatch repeated neutral-stop packets (`speed=0.0`, `wheel=50.0`).
 - **NFR-009 (KISS Usability)**: All tuning lives in a single `config.yaml`; operators can run hardware checks and calibrate polarity without modifying code.
 
 ---
@@ -98,7 +98,7 @@ Recorded on the project's physical Wi-Fi FPV RC car on 2026-12-24; guides Phase 
 - **Battery Capacity**: Physical battery is **LiPo 3.7V 100mAh (0.37Wh)** — modest capacity under simultaneous Wi-Fi video streaming and motor load. Default runtime thresholds (`battery.full_until_minutes` / `medium_until_minutes`) are **provisional unmeasured estimates** until a real discharge cycle is timed empirically.
 - **Throttle Deadzone & Safe Speed Cap**: During hardware testing, byte `0x8A` (`138`, ~8% above neutral `128`) moved the car very slowly. Phase 2 adds configurable throttle deadzone (`min_effective_byte`) and a bounded safe effective upper throttle limit in `config.yaml` so normalized autonomous `speed` in `(0, 100]` yields smooth, controllable motion while `speed = 0.0` always maps strictly to `stop_byte` (`128`).
 - **RTSP-over-UDP Stability & Packet Loss Risk (CRITICAL)**: During a second capture (`runs/smoke_test_20261224_172855/sample.mp4`), severe RTP packet loss (`RTP: PT=60: bad cseq`, H.264 decode errors `cbp too large` / `error while decoding MB`) stalled video delivery to `2` frames in `7.53 s` (`0.27 FPS`). Mitigations required across phases:
-  1. Keep the `>500 ms` fail-safe watchdog active so stream freezes immediately stop the car.
+  1. Keep the two-step stall handling active: neutral after 0.3 s, latched fault after 3.5 s.
   2. Benchmark `car.rtsp_transport: "tcp"` vs. `"udp"` in `config.yaml` before Phase 5 autonomous runs to quantify the latency-vs-stability trade-off on the actual classroom Wi-Fi environment.
   3. Add clear structured logging for stream drops, decode stalls, and recovery events in Phase 2+ / Phase 5.
 - **Camera Geometry & Optical Analysis (`runs/smoke_test_20261224_172830/sample.mp4`)**:

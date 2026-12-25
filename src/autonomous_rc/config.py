@@ -19,6 +19,7 @@ class CarConfig:
     rtsp_ffmpeg_options: str
     rtsp_buffer_size: int
     connect_timeout_s: float
+    rtsp_decoder_threads: int = 1  # each extra H.264 decoder thread holds back one more picture
 
 
 @dataclass(frozen=True)
@@ -57,9 +58,12 @@ class ThrottleConfig:
 @dataclass(frozen=True)
 class SafetyConfig:
     heartbeat_interval_s: float
-    watchdog_timeout_ms: float
+    watchdog_timeout_ms: float  # an emergency stop can be released only with a picture younger than this
     stop_burst_count: int
     stop_burst_interval_s: float
+    stall_hold_s: float = 0.3  # no picture / no sent packet for this long: neutral, wait, resume by itself
+    stall_fault_s: float = 3.5  # silence for this long: FAULT, the user has to reconnect
+    stream_reopen_s: float = 1.2  # no picture for this long: reopen the video stream (a 1 s stall heals faster alone)
 
 
 @dataclass(frozen=True)
@@ -142,6 +146,7 @@ class PerceptionConfig:
     # Wide entry: shift outward while the turn is only visible at this longer path length.
     wide_entry_bias: float = 0.0
     wide_entry_z: float = 5.5
+    max_err_rate: float = 0.0  # largest change of lateral_error per second passed to the controller; 0 = no limit
 
 
 @dataclass(frozen=True)
@@ -303,6 +308,10 @@ def _optional_float(section: dict[str, Any], key: str, section_name: str, defaul
     return _require_float(section, key, section_name) if key in section else default
 
 
+def _optional_int(section: dict[str, Any], key: str, section_name: str, default: int) -> int:
+    return _require_int(section, key, section_name) if key in section else default
+
+
 def _optional_bool(section: dict[str, Any], key: str, section_name: str, default: bool) -> bool:
     return _require_bool(section, key, section_name) if key in section else default
 
@@ -364,6 +373,10 @@ def _parse_car(raw: dict[str, Any]) -> CarConfig:
     if connect_timeout_s <= 0:
         raise ValueError("'car.connect_timeout_s' must be > 0")
 
+    decoder_threads = _optional_int(sec, "rtsp_decoder_threads", "car", CarConfig.rtsp_decoder_threads)
+    if decoder_threads < 1:
+        raise ValueError("'car.rtsp_decoder_threads' must be >= 1")
+
     return CarConfig(
         ip=ip,
         control_port=control_port,
@@ -373,6 +386,7 @@ def _parse_car(raw: dict[str, Any]) -> CarConfig:
         rtsp_ffmpeg_options=rtsp_ffmpeg_options,
         rtsp_buffer_size=rtsp_buffer_size,
         connect_timeout_s=connect_timeout_s,
+        rtsp_decoder_threads=decoder_threads,
     )
 
 
@@ -496,12 +510,24 @@ def _parse_safety(raw: dict[str, Any]) -> SafetyConfig:
         raise ValueError("'safety.stop_burst_count' must be >= 1")
     if burst_interval < 0:
         raise ValueError("'safety.stop_burst_interval_s' must be >= 0")
+    hold = _optional_float(sec, "stall_hold_s", "safety", SafetyConfig.stall_hold_s)
+    fault = _optional_float(sec, "stall_fault_s", "safety", SafetyConfig.stall_fault_s)
+    reopen = _optional_float(sec, "stream_reopen_s", "safety", SafetyConfig.stream_reopen_s)
+    if not 0 < hold <= 1.0:  # the car drives blind during this time
+        raise ValueError("'safety.stall_hold_s' must be in (0, 1]")
+    if not hold < fault:
+        raise ValueError("'safety.stall_fault_s' must be > stall_hold_s")
+    if not hold <= reopen < fault:  # an interrupted read may still return one old picture
+        raise ValueError("'safety.stream_reopen_s' must be >= stall_hold_s and < stall_fault_s")
 
     return SafetyConfig(
         heartbeat_interval_s=heartbeat,
         watchdog_timeout_ms=watchdog,
         stop_burst_count=burst_count,
         stop_burst_interval_s=burst_interval,
+        stall_hold_s=hold,
+        stall_fault_s=fault,
+        stream_reopen_s=reopen,
     )
 
 
@@ -753,6 +779,9 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
     wide_z = _optional_float(sec, "wide_entry_z", "perception", 5.5)
     if not (0.0 < wide_z <= 10.0):
         raise ValueError("'perception.wide_entry_z' must be in range (0, 10]")
+    max_err_rate = _optional_float(sec, "max_err_rate", "perception", 0.0)
+    if max_err_rate < 0.0:
+        raise ValueError("'perception.max_err_rate' must be >= 0")
 
     return PerceptionConfig(
         working_width=working_width,
@@ -790,6 +819,7 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
         dash_chain_z=chain_z,
         wide_entry_bias=wide_bias,
         wide_entry_z=wide_z,
+        max_err_rate=max_err_rate,
     )
 
 

@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 import time
 
 import cv2
 import numpy as np
 import pytest
 
-from autonomous_rc.config import AppConfig
+from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.core.types import FramePacket
 from autonomous_rc.perception import (
     AUTO_PROFILE,
@@ -23,6 +24,8 @@ from conftest import (
     make_pink_board_frame,
     make_white_board_frame,
 )
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_dark_mat_center_and_polarity(default_config: AppConfig) -> None:
@@ -341,6 +344,67 @@ def test_dash_chain_sees_the_turn_the_near_dash_hides(default_config: AppConfig)
         assert side * est.preview_heading > 0.5
 
 
+def _vanishing_dash_frame(t: float) -> np.ndarray:
+    """Geometry measured in live_20261225_110400 at 7.8-8.2 s; t = 0..1 slides the near dash out."""
+    k = 640 / 360  # measured in a 360 px wide picture
+    frame = np.full((360, 640, 3), _PINK, dtype=np.uint8)
+    frame[: int(122 * k)] = (110, 120, 130)
+
+    def line(points: list[tuple[float, float]], width: float) -> None:
+        pts = np.rint(np.array(points) * k).astype(np.int32).reshape(-1, 1, 2)
+        cv2.polylines(frame, [pts], False, _INK_ON_PINK, max(1, round(width * k)), cv2.LINE_AA)
+
+    line([(16 - 24 * t, 197), (112 - 24 * t, 151), (150, 142), (240, 139), (359, 130)], 2)
+    line([(172 + 8 * t, 200 + 5 * t), (195 - 8 * t, 179 + 24 * t)], 5)  # the near dash
+    line([(210 + 62 * t, 168 - 6 * t), (256 + 54 * t, 159 - 4 * t)], 4)
+    line([(274 + 48 * t, 153 - 3 * t), (308 + 34 * t, 149 - 3 * t)], 3)
+    line([(131 - 14 * t, 115), (147 - 14 * t, 115)], 3)  # clutter at the base of the far wall
+    line([(153 - 13 * t, 115), (158 - 13 * t, 115)], 3)
+    return frame
+
+
+def test_path_survives_the_near_dash_leaving_the_view() -> None:
+    """Regression (live run, 8.33 s): the wheel was thrown from full right to full left.
+
+    The near dash slid out of the picture in a right turn, the row bands missed the dashes beside
+    it, and the path was guessed from wall clutter and then from the left border alone.
+    """
+    cfg = load_config(REPO_ROOT / "config.live_v1.yaml").perception
+    for flip, side in ((False, 1.0), (True, -1.0)):
+        detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
+        errors = []
+        for i in range(24):
+            frame = _vanishing_dash_frame(min(1.0, max(0.0, (i - 6) / 8)))
+            est = detector.detect(FramePacket(i * 0.04, i, frame[:, ::-1].copy() if flip else frame))
+            errors.append(side * est.lateral_error)
+            if i >= 6:
+                assert est.status == TrackingStatus.TRACKING
+                assert not est.used_border_fallback
+        assert min(errors[6:]) > errors[5] - 0.1
+        assert errors[-1] > errors[5]
+
+
+def test_error_rate_limit_only_slows_the_output(default_config: AppConfig) -> None:
+    cfg = replace(
+        default_config.perception, gating_width_ratio=0.7, max_err_jump=1.0, reacquire_confirm_frames=1, ema_alpha=0.9
+    )
+    centered = make_white_board_frame(center_offset_px=0, include_dashes=True)
+    shifted = make_white_board_frame(center_offset_px=150, include_dashes=True)
+    runs = {}
+    for rate in (0.0, 1.0):
+        detector = LaneDetector(replace(cfg, max_err_rate=rate), profile_name="white_board_black_dash")
+        runs[rate] = [
+            detector.detect(FramePacket(i * 0.04, i, centered if i < 3 else shifted)).lateral_error
+            for i in range(20)
+        ]
+    assert max(np.abs(np.diff(runs[0.0]))) > 1.0 * 0.04
+    assert max(np.abs(np.diff(runs[1.0]))) <= 1.0 * 0.04 + 1e-9
+    assert runs[1.0][-1] == pytest.approx(runs[0.0][-1], abs=1e-6)
+    # A new run starts at its own first measurement instead of creeping toward it.
+    detector.reset()
+    assert detector.detect(FramePacket(9.0, 0, shifted)).lateral_error == pytest.approx(runs[0.0][-1], abs=0.05)
+
+
 def test_dash_chain_never_links_across_a_solid_border(default_config: AppConfig) -> None:
     cfg = replace(default_config.perception, dash_chain_z=6.0)
     detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
@@ -386,6 +450,21 @@ def test_wide_entry_moves_outward_only_while_the_turn_is_still_far(default_confi
                 est = detector.detect(FramePacket(i * 0.04, i, frame))
             bias.append(side * est.edge_bias)
         assert abs(bias[2] - bias[3]) < 1e-6
+
+
+@pytest.mark.parametrize("size", [(1280, 720), (848, 478), (640, 360), (1920, 1080), (360, 202), (500, 300)])
+def test_roi_resize_equals_the_rows_of_a_full_resize(size: tuple[int, int]) -> None:
+    from autonomous_rc.perception.lane_detector import _resize_roi
+
+    w, h = size
+    noise = np.random.default_rng(0).integers(0, 255, (h // 8 + 1, w // 8 + 1, 3), dtype=np.uint8)
+    frame = cv2.resize(noise, size, interpolation=cv2.INTER_LINEAR)
+    cv2.line(frame, (w // 3, h), (w // 2, h // 3), (0, 0, 0), 3)
+    work_h = round(h * 360 / w)
+    for y1, y2 in ((round(0.56 * work_h), round(0.98 * work_h)), (0, work_h)):
+        full = cv2.resize(frame, (360, work_h), interpolation=cv2.INTER_AREA)[y1:y2]
+        diff = cv2.absdiff(_resize_roi(frame, 360, work_h, y1, y2, cv2.INTER_AREA), full)
+        assert diff.shape == full.shape and diff.mean() < 1.5
 
 
 # --- Automatic surface detection ----------------------------------------------------------------
@@ -509,6 +588,24 @@ def test_moving_a_trusted_car_to_another_track_is_noticed(default_config: AppCon
     lifted = np.full((360, 640, 3), 90, dtype=np.uint8)
     _auto_run(detector, lifted, 70, 20)
     assert _auto_run(detector, make_dark_mat_frame(), 10, 90)[-1] == "auto:dark"
+
+
+def test_gaps_between_dashes_do_not_keep_a_wrong_surface_alive() -> None:
+    """On the opposite surface the gaps look like dashes; following them must not hold the old decision."""
+
+    def board(road: tuple[int, int, int], ink: tuple[int, int, int]) -> np.ndarray:
+        frame = np.full((360, 640, 3), road, np.uint8)
+        frame[:187] = (110, 120, 130)
+        for x in (166, 474):
+            cv2.line(frame, (x, 187), (x, 360), ink, 7)
+        for y in range(208, 352, 34):
+            cv2.rectangle(frame, (315, y), (325, y + 14), ink, -1)
+        return frame
+
+    detector = LaneDetector(load_config(REPO_ROOT / "config.live_v1.yaml").perception, AUTO_PROFILE)
+    light, dark = board((200, 200, 200), (22, 22, 24)), board((70, 45, 40), (235, 238, 240))
+    names = [detector.detect(FramePacket(i * 0.04, i, light if i < 33 else dark)).profile_name for i in range(110)]
+    assert "light" in names[32] and "dark" in names[-1]
 
 
 def test_auto_rejects_a_config_without_both_polarities_at_once(default_config: AppConfig) -> None:

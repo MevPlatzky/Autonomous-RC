@@ -33,12 +33,12 @@ WINDOW = "RC Live - CLICK HERE"
 CAP_STEP = 5.0
 DEFAULT_CAP = 35.0
 LOST_TIMEOUT_S = 0.5
-COMMAND_TIMEOUT_S = 0.3
 
 
 class LiveState(str, Enum):
     PAUSED = "PAUSED"
     RUNNING = "RUNNING"
+    WAITING = "WAITING"  # was RUNNING, but video or link stalled: neutral until both are back, then RUNNING
     ESTOP = "ESTOP"
     FAULT = "FAULT"
 
@@ -77,6 +77,9 @@ class LiveSession:
         self._pause_on_lost = pause_on_lost
         self._lost_timeout_s = lost_timeout_s
         self._lost_since: float | None = None
+        self.stall_cause = ""  # "video" / "link": why the session is, or last was, WAITING
+        self._first_after_stall = False
+        self.timing: dict[str, float | None] = {}  # stages of the newest frame, ms
         self.state = LiveState.PAUSED
         self.message = "SPACE to start"
 
@@ -88,15 +91,37 @@ class LiveSession:
         self.backend.close()
 
     def poll_fault(self) -> bool:
-        """Mirror a backend watchdog fault (e.g. no frame for 0.5 s) into the session state."""
+        """Mirror the backend watchdog into the session state: a fault, or a stall that may still heal."""
         if self.backend.is_faulted and self.state != LiveState.FAULT:
             self.state = LiveState.FAULT
             self.message = f"{self.backend.fault_reason or 'video fault'} - E to reconnect"
+        self._mirror_stall()
         return self.state == LiveState.FAULT
+
+    def _mirror_stall(self) -> None:
+        """RUNNING <-> WAITING. Any other state is left alone, so a pause or ESTOP cancels the resume."""
+        cause = getattr(self.backend, "stall_cause", None)
+        if self.state == LiveState.RUNNING and cause:
+            self.state = LiveState.WAITING
+            self.stall_cause = cause
+            self.message = f"{cause} stalled - resumes by itself"
+            self._controller.reset()  # its turn memory and lost timer describe a drive that has ended
+        elif self.state == LiveState.WAITING and not cause and self.backend.armed:
+            self.state = LiveState.RUNNING
+            self.message = ""
+            self._lost_since = None
+            self._controller.reset()  # the wheel is at neutral, and it may have seen old pictures while waiting
+            self._first_after_stall = True
 
     def process(self, packet: FramePacket) -> tuple[LaneEstimate, ControlCommand]:
         """Detect, compute and dispatch. Must be called once per NEW frame, before any drawing."""
+        t0 = time.perf_counter()
         lane = self._detector.detect(packet)
+        t1 = time.perf_counter()
+        self._mirror_stall()
+        if self._first_after_stall:  # no derivative kick from the unknown error before the gap
+            self._first_after_stall = False
+            self._controller.state.prev_error = max(-1.0, min(1.0, lane.lateral_error))
         command = self._controller.compute(lane, packet.timestamp)
         command = replace(command, speed=min(command.speed, self.speed_cap))
 
@@ -119,8 +144,18 @@ class LiveSession:
 
         if self.state != LiveState.RUNNING:
             command = ControlCommand.stop()
+        t2 = time.perf_counter()
         self.backend.send_command(command)
+        t3 = time.perf_counter()
         self._controller.note_sent(command)  # the cap or a pause may have changed the computed command
+        self.timing = {
+            "grab_ms": packet.grab_ms,
+            "convert_ms": packet.convert_ms,
+            "queue_ms": packet.queue_ms,
+            "perceive_ms": (t1 - t0) * 1000.0,
+            "control_ms": (t2 - t1) * 1000.0,
+            "send_ms": (t3 - t2) * 1000.0,
+        }
         return lane, command
 
     def handle_key(self, key: int) -> bool:
@@ -133,8 +168,10 @@ class LiveSession:
                 self.message = "E to re-arm"
             self.backend.emergency_stop()
         elif key == ord(" "):
-            if self.state == LiveState.RUNNING:
+            if self.state in (LiveState.RUNNING, LiveState.WAITING):
                 self._pause("SPACE to start")
+            elif self.state == LiveState.PAUSED and getattr(self.backend, "stall_cause", None):
+                self.message = "no fresh video or link - try again"
             elif self.state == LiveState.PAUSED:
                 self._controller.reset()
                 self._lost_since = None
@@ -178,6 +215,7 @@ class LiveSession:
 _STATE_COLORS = {
     LiveState.PAUSED: (0, 200, 255),
     LiveState.RUNNING: (60, 210, 60),
+    LiveState.WAITING: (0, 140, 255),
     LiveState.ESTOP: (50, 50, 235),
     LiveState.FAULT: (50, 50, 235),
 }
@@ -278,7 +316,8 @@ def build_parser() -> argparse.ArgumentParser:
 
 def _make_backend(cfg: AppConfig, dry_run: bool) -> PhysicalCarBackend:
     client = UdpCommandClient(cfg, transport=NullUdpTransport()) if dry_run else None
-    return PhysicalCarBackend(cfg, udp_client=client, command_timeout_s=COMMAND_TIMEOUT_S)
+    # A frozen control loop is as blind as frozen video, so both have the same limit.
+    return PhysicalCarBackend(cfg, udp_client=client, command_timeout_s=cfg.safety.stall_hold_s)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -76,25 +76,63 @@ def profile_from_color_sample(
 def _find_band_spans(band_mask: np.ndarray, min_pixels: int = 2) -> list[float]:
     """Return horizontal centroid x-positions of active column runs in a band mask."""
     col_counts = np.count_nonzero(band_mask, axis=0)
-    active = col_counts >= min_pixels
-    if not np.any(active):
+    active = np.flatnonzero(col_counts >= min_pixels)
+    if len(active) == 0:
         return []
+    starts = np.concatenate([[0], np.flatnonzero(np.diff(active) > 1) + 1])
+    weights = col_counts[active]
+    centers = np.add.reduceat(active * weights, starts) / np.add.reduceat(weights, starts)
+    return centers.tolist()
 
-    spans: list[float] = []
-    start: int | None = None
-    for x, flag in enumerate(active):
-        if flag and start is None:
-            start = x
-        elif not flag and start is not None:
-            weights = col_counts[start:x].astype(np.float32)
-            xs = np.arange(start, x, dtype=np.float32)
-            spans.append(float(np.sum(xs * weights) / max(float(np.sum(weights)), 1.0)))
-            start = None
-    if start is not None:
-        weights = col_counts[start:].astype(np.float32)
-        xs = np.arange(start, len(col_counts), dtype=np.float32)
-        spans.append(float(np.sum(xs * weights) / max(float(np.sum(weights)), 1.0)))
-    return spans
+
+def _map_labels(lut: np.ndarray, labels: np.ndarray) -> np.ndarray:
+    """lut[labels], but several times faster for the usual case of at most 256 components."""
+    if len(lut) > 256:
+        return lut[labels]
+    table = np.zeros(256, dtype=lut.dtype)
+    table[: len(lut)] = lut
+    return cv2.LUT(labels.astype(np.uint8), table)
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    """np.clip for one number (np.clip costs 10-20 us per call)."""
+    return float(min(max(value, low), high))
+
+
+def _resize_roi(
+    image: np.ndarray, work_w: int, work_h: int, roi_y1: int, roi_y2: int, interpolation: int
+) -> np.ndarray:
+    """Rows [roi_y1, roi_y2) of the frame resized to (work_w, work_h), without resizing the rest.
+
+    General INTER_AREA is slow, only its exact halving is fast. So: halve while the picture stays at
+    least twice as wide as the result, sample bilinearly at twice the size, halve again.
+    """
+    h, w = image.shape[:2]
+    if (w, h) == (work_w, work_h):
+        return image[roi_y1:roi_y2]
+    size = (work_w, roi_y2 - roi_y1)
+    area = interpolation == cv2.INTER_AREA
+    f = 1
+    while area and w // f >= 4 * work_w and w % (2 * f) == 0:
+        f *= 2
+    top, bottom = roi_y1 * h / work_h, roi_y2 * h / work_h
+    y1 = max(0, int(top) // f - 1) * f
+    y2 = min(h // f, int(bottom) // f + 2) * f
+    rows = image[y1:y2]
+    if f > 1:
+        rows = cv2.resize(rows, (w // f, (y2 - y1) // f), interpolation=cv2.INTER_AREA)
+    # The same sampling grid as for the whole frame: a cropped cv2.resize would shift it by up to a pixel.
+    over = 2 if area else 1
+    sx, sy = w / (f * work_w * over), h / (f * work_h * over)
+    grid = np.array([[sx, 0.0, 0.5 * sx - 0.5], [0.0, sy, 0.5 * sy - 0.5 + (top - y1) / f]])
+    out = cv2.warpAffine(
+        rows,
+        grid,
+        (size[0] * over, size[1] * over),
+        flags=cv2.INTER_LINEAR | cv2.WARP_INVERSE_MAP,
+        borderMode=cv2.BORDER_REPLICATE,
+    )
+    return cv2.resize(out, size, interpolation=cv2.INTER_AREA) if area else out
 
 
 _LUMA_BGR = np.array([0.114, 0.587, 0.299], dtype=np.float32)
@@ -112,6 +150,15 @@ _CHAIN_MAX_Z = 7.0  # dashes farther than this are too few pixels to place relia
 _CHAIN_MAX_GAP_Z = 2.6  # longest distance between consecutive dash centers
 _CHAIN_MIN_ALIGN = 0.3  # cosine of the sharpest bend accepted between consecutive dashes
 _JOIN_GAP_PX = 24  # max column gap (working-width pixels) bridged between border pieces
+_BAND_MAX_GAP_Z = 3.0  # longest gap along the road between two dashes matched in the row bands
+_PATH_MATCH_Z = 0.5  # a dash this close to the last path belongs to the lane
+_PATH_MAX_DASHES = 3
+_PATH_MAX_AGE = 5  # frames a path stays usable while no dash confirms it
+_PATH_MIN_ALIGN = 0.5  # cosine of the sharpest bend between a dash and the next one
+_PIECE_MAX_DY_PX = 5  # row offset up to which a blob beside a border end belongs to that border
+_DASH_MIN_HALF_Z = 0.12  # a shorter blob has no reliable direction
+_NOMINAL_DT_S = 0.04
+_MAX_DT_S = 0.25
 _EDGE_Z = 2.5  # borders within this range contribute to the edge push
 
 # Surface classification (auto profile). Frame counts assume ~25 FPS.
@@ -129,6 +176,7 @@ _SURFACE_CONFIRM_FRAMES = 10  # tracked, agreeing frames that make a decision tr
 _SURFACE_FLIP_FRAMES = 5  # consecutive opposing frames that correct an untrusted decision
 _SURFACE_FLIP_FRAMES_TRUSTED = 50  # the same for a trusted one: outlasts driving through a hard shadow
 _SURFACE_FORGET_FRAMES = 50  # untracked frames after which trust expires (car was moved)
+_SURFACE_TRUSTED_STRIDE = 5  # a trusted decision is re-checked only on every n-th frame
 
 
 class _SurfaceClassifier:
@@ -148,6 +196,14 @@ class _SurfaceClassifier:
         self._agreeing = 0
         self._opposing = 0
         self._untracked = 0
+        self._skipped = 0  # frames since the last score of a trusted decision
+
+    def due(self, *, tracked: bool) -> bool:
+        """Whether this frame needs a score. Scoring is not free and a trusted decision is slow to change."""
+        if not self.trusted:
+            return True
+        self._skipped += 1
+        return tracked and self._skipped >= _SURFACE_TRUSTED_STRIDE  # update() ignores untracked scores
 
     @property
     def confidence(self) -> float:
@@ -175,7 +231,10 @@ class _SurfaceClassifier:
         return (dark - light) / (dark + light) if dark + light >= _STROKE_MIN_PX else None
 
     def update(self, score: float | None, *, tracked: bool) -> bool:
-        """Feed one frame; `tracked` says whether the lane was held. Returns True on a decision change."""
+        """Feed one frame; `tracked` says whether the lane was held. Returns True on a decision change.
+
+        A score that stands for several frames (see due()) counts for all of them.
+        """
         self._untracked = 0 if tracked else self._untracked + 1
         if self._untracked >= _SURFACE_FORGET_FRAMES:
             self.trusted = False
@@ -188,7 +247,9 @@ class _SurfaceClassifier:
             self.road_is_dark = score < 0.0
             self._belief = score
             return True
-        self._belief += _SURFACE_ALPHA * (score - self._belief)
+        frames = _SURFACE_TRUSTED_STRIDE if self.trusted else 1
+        self._skipped = 0
+        self._belief += (1.0 - (1.0 - _SURFACE_ALPHA) ** frames) * (score - self._belief)
         if (score < 0.0) == self.road_is_dark:
             self._opposing = 0
             self._agreeing += int(tracked)
@@ -196,7 +257,7 @@ class _SurfaceClassifier:
             return False
         if abs(score) < _SURFACE_MIN_SCORE:
             return False
-        self._opposing += 1
+        self._opposing += frames
         if self._opposing < (_SURFACE_FLIP_FRAMES_TRUSTED if self.trusted else _SURFACE_FLIP_FRAMES):
             return False
         self.reset()
@@ -232,9 +293,18 @@ class LaneDetector:
         self._smoothed_poly: np.ndarray | None = None
         self._last_polyline: tuple[tuple[int, int], ...] = ()
         self._last_lookahead: tuple[int, int] | None = None
+        self._path_px: np.ndarray | None = None  # (u, v) of the dashes behind the last accepted estimate
+        self._path_age = 0
+        self._dashes_only = False  # the last path came from _path_from_dashes
+        self._shown_error = 0.0  # what the controller sees: the smoothed error with a limited slew rate
+        self._dash_ids = np.empty(0, dtype=np.int64)
+        self._dash_columns = np.empty((0, 2), dtype=np.int64)  # first and last image column of each dash
+        self._dash_label_map: np.ndarray | None = None
+        self._last_time: float | None = None
         self._lost_frames = self._cfg.max_coast_frames + 1
         self._has_lock = False
         self._has_initialized_error = False
+        self._has_shown_error = False
         self._jump_cand_count = 0
         self._jump_cand_err: float | None = None
         self._road_bgr: np.ndarray | None = None
@@ -292,14 +362,18 @@ class LaneDetector:
     def reset(self) -> None:
         """Clear temporal smoothing and coasting state."""
         self._smoothed_error = 0.0
+        self._shown_error = 0.0
         self._smoothed_curvature = 0.0
         self._smoothed_band_x = None
         self._smoothed_poly = None
         self._last_polyline = ()
         self._last_lookahead = None
+        self._path_px = None
+        self._last_time = None
         self._lost_frames = self._cfg.max_coast_frames + 1
         self._has_lock = False
         self._has_initialized_error = False
+        self._has_shown_error = False
         self._jump_cand_count = 0
         self._jump_cand_err = None
         self._road_bgr = None
@@ -326,10 +400,12 @@ class LaneDetector:
     def _classify_surface(self, roi_bgr: np.ndarray) -> None:
         """Auto profile: update the surface decision and switch polarity when it changes."""
         surface = self._surface
-        tracked = self._has_lock and self._lost_frames == 0
+        # Gaps between dashes of the opposite color look like dashes, so dashes alone do not confirm a surface.
+        tracked = self._has_lock and self._lost_frames == 0 and not self._dashes_only
         # Once trusted, compare against the color of the driven lane rather than whatever is ahead.
         reference = self._road_bgr if surface.trusted and tracked else None
-        if surface.update(surface.score(roi_bgr, reference), tracked=tracked):
+        score = surface.score(roi_bgr, reference) if surface.due(tracked=tracked) else None
+        if surface.update(score, tracked=tracked):
             wanted = "light_on_dark" if surface.road_is_dark else "dark_on_light"
             if self._profile.polarity != wanted:
                 self._use_surface(road_is_dark=bool(surface.road_is_dark))
@@ -349,6 +425,7 @@ class LaneDetector:
         self._smoothed_poly = None
         self._last_polyline = ()
         self._last_lookahead = None
+        self._path_px = None
         self._jump_cand_count = 0
         self._jump_cand_err = None
 
@@ -424,7 +501,7 @@ class LaneDetector:
         binary = cv2.bitwise_and(binary, trap_mask)
 
         # Neutralize checkered start/finish rows or full-width horizontal glare bands
-        row_fill = np.count_nonzero(binary, axis=1).astype(np.float32) / row_active
+        row_fill = cv2.reduce(binary, 1, cv2.REDUCE_SUM, dtype=cv2.CV_32F)[:, 0] / 255.0 / row_active
         bad_rows = row_fill > profile.max_row_fill_ratio
         if np.any(bad_rows):
             binary[bad_rows, :] = 0
@@ -456,9 +533,9 @@ class LaneDetector:
                 continue
             dash_lut[lbl] = 255
 
-        dash_mask = dash_lut[labels]
+        dash_mask = _map_labels(dash_lut, labels)
         dash_mask[rail_labels > 0] = 0
-        border_mask = border_lut[labels]
+        border_mask = _map_labels(border_lut, labels)
 
         return dash_mask, border_mask, rail_labels
 
@@ -485,7 +562,10 @@ class LaneDetector:
             cv2.max(cv2.max(tinted[0], tinted[1]), tinted[2]),
             cv2.min(cv2.min(tinted[0], tinted[1]), tinted[2]),
         )
-        return (spread > limit) & (neutral > limit)
+        off_hue = cv2.bitwise_and(
+            cv2.compare(spread, limit, cv2.CMP_GT), cv2.compare(neutral, limit, cv2.CMP_GT)
+        )
+        return off_hue > 0
 
     @staticmethod
     def _off_hue_labels(off_hue: np.ndarray | None, labels: np.ndarray, areas: np.ndarray) -> np.ndarray:
@@ -531,11 +611,15 @@ class LaneDetector:
             short[0] = False
             short &= ~self._off_hue_labels(off_hue_map, labels, area)
             self._dash_centroids = centroids[short]
+            self._dash_ids = np.flatnonzero(short)
+            self._dash_label_map = labels
+            first_col = stats[short, cv2.CC_STAT_LEFT]
+            self._dash_columns = np.column_stack([first_col, first_col + stats[short, cv2.CC_STAT_WIDTH] - 1])
         if not np.any(long_enough):
             return np.zeros((roi_h, roi_w), dtype=np.int32)
         long_enough &= ~self._off_hue_labels(off_hue_map, labels, stats[:, cv2.CC_STAT_AREA])
         lut = np.where(long_enough, np.arange(num), 0).astype(np.int32)
-        return lut[labels]
+        return _map_labels(lut, labels)
 
     def _update_road_color(self, roi_bgr: np.ndarray, marking_mask: np.ndarray, *, tracked: bool) -> None:
         """Track the road color from pixels inside the driven lane only.
@@ -591,16 +675,16 @@ class LaneDetector:
 
     def _trace_rails(self, rail_labels: np.ndarray) -> list[np.ndarray]:
         """Return one (u, v) polyline per rail, using its lowest (nearest) pixel per column."""
-        ys, xs = np.nonzero(rail_labels)
-        if len(ys) == 0:
+        points = cv2.findNonZero(rail_labels)
+        if points is None or len(points) == 0:
             return []
+        xs, ys = points.reshape(-1, 2).T  # OpenCV 4 returns (n, 1, 2), OpenCV 5 (n, 2)
         lbl = rail_labels[ys, xs]
+        # Points come in row-major order, so the last write per column is the lowest pixel.
+        lowest = np.full((int(lbl.max()) + 1, rail_labels.shape[1]), -1, dtype=np.int64)
+        lowest[lbl, xs] = ys
         rails: list[np.ndarray] = []
-        for value in np.flatnonzero(np.bincount(lbl)):
-            sel = lbl == value
-            # np.nonzero is row-major, so the last write per column is the lowest pixel.
-            low = np.full(rail_labels.shape[1], -1, dtype=np.int64)
-            low[xs[sel]] = ys[sel]
+        for low in lowest[np.any(lowest >= 0, axis=1)]:
             us = np.flatnonzero(low >= 0)[::4]
             depth = float(low.max()) - self._horizon_row(rail_labels.shape[0])
             if depth < self._cfg.focal_ratio * rail_labels.shape[1] / _MAX_BORDER_Z:
@@ -730,14 +814,14 @@ class LaneDetector:
             crossing = self._crossing_push(rails, roi_w, roi_h, half)
             push += crossing
             turn_in = self._cfg.turn_in_bias * crossing
-            bias = self._cfg.edge_bias_max * float(np.clip(push, -1.0, 1.0))
+            bias = self._cfg.edge_bias_max * _clamp(push, -1.0, 1.0)
         if len(ys) >= 2:
             gx2, gz2 = self._to_ground(np.array(xs), np.array(ys), roi_w, roi_h)
             i_near, i_far = int(np.argmin(gz2)), int(np.argmax(gz2))
             angle = math.atan2(gx2[i_far] - gx2[i_near], max(gz2[i_far] - gz2[i_near], 1e-3))
-            heading = float(np.clip(angle / (0.25 * math.pi), -1.0, 1.0))
+            heading = _clamp(angle / (0.25 * math.pi), -1.0, 1.0)
             preview = max(preview, abs(heading))
-        return bias, float(np.clip(preview, 0.0, 1.0)), heading, turn_in
+        return bias, _clamp(preview, 0.0, 1.0), heading, turn_in
 
     def _crossing_push(self, rails: list[np.ndarray], roi_w: int, roi_h: int, half: float) -> float:
         """[-1, 1] push away from a border that crosses in front of the car (outer wall of a turn).
@@ -818,14 +902,110 @@ class LaneDetector:
         near, far = np.clip([bearing[side], bearing[2]], -1.0, 1.0)
         return float(near), float(far)
 
+    def _path_from_dashes(
+        self, rail_labels: np.ndarray, rails: list[np.ndarray], roi_w: int, roi_h: int
+    ) -> tuple[float, list[float], list[float]] | None:
+        """Pure-pursuit target from the dashes that continue the last confirmed path.
+
+        When the nearest dash slides out of view in a turn, the next ones are beside it and the row
+        bands miss them, although they lie exactly where the path was one frame ago. Each dash also
+        shows the direction of the lane. Returns (target_x, path_ys, path_xs) in ROI pixels.
+        """
+        if self._path_px is None or self._path_age > _PATH_MAX_AGE or not len(self._dash_centroids):
+            return None
+        pts = self._dash_centroids
+        dash = np.column_stack(self._to_ground(pts[:, 0], pts[:, 1], roi_w, roi_h))
+        last = np.column_stack(self._to_ground(self._path_px[:, 0], self._path_px[:, 1], roi_w, roi_h))
+        t = np.arange(0.0, len(last) - 1 + 1e-6, 0.1)
+        line = np.column_stack([np.interp(t, np.arange(len(last)), last[:, k]) for k in (0, 1)])
+        off = np.min(np.hypot(dash[:, None, 0] - line[None, :, 0], dash[:, None, 1] - line[None, :, 1]), axis=1)
+        usable = (dash[:, 1] < _CHAIN_MAX_Z) & ~self._border_pieces(rails)
+        near = np.flatnonzero(usable & (off < _PATH_MATCH_Z))
+        if not len(near):
+            return None
+        ends = None
+        for first in near[np.argsort(np.hypot(dash[near, 0], dash[near, 1]))]:  # skip a stub leaving the view
+            ends = self._dash_ends(first, last, roi_w, roi_h)
+            if ends is not None:
+                break
+        if ends is None:
+            return None
+        nodes = [ends[0], ends[1]]
+        step = ends[1] - ends[0]
+        direction = step / max(float(np.hypot(*step)), 1e-6)
+        free = usable
+        free[first] = False
+        while len(nodes) < 2 + _PATH_MAX_DASHES:
+            gap = dash - nodes[-1]
+            dist = np.maximum(np.hypot(gap[:, 0], gap[:, 1]), 1e-6)
+            align = (gap @ direction) / dist
+            cost = np.where(free & (dist < _CHAIN_MAX_GAP_Z) & (align > _PATH_MIN_ALIGN), dist * (2.0 - align), np.inf)
+            nxt = int(np.argmin(cost))
+            if not np.isfinite(cost[nxt]):
+                break
+            a = self._to_image(*nodes[-1], roi_w, roi_h)
+            if self._crosses_rail(rail_labels, float(a[0]), float(a[1]), *pts[nxt]):
+                break
+            nodes.append(dash[nxt])
+            direction = gap[nxt] / dist[nxt]
+            free[nxt] = False
+        path = np.array(nodes)
+        # Continue along the last known direction, then aim one lookahead distance ahead.
+        path = np.vstack([path, path[-1] + direction * np.arange(1, 9)[:, None] * 0.25])
+        row_la = (1.0 - self._cfg.lookahead_ratio) * max(roi_h - 1, 1)
+        reach = self._cfg.focal_ratio * roi_w / (row_la - self._horizon_row(roi_h))
+        beyond = np.flatnonzero(np.hypot(path[:, 0], path[:, 1]) >= reach)
+        k = int(beyond[0]) if len(beyond) else len(path) - 1
+        aim = path[k]
+        if k > 0:
+            r0, r1 = np.hypot(*path[k - 1]), np.hypot(*path[k])
+            if r1 > r0:
+                aim = path[k - 1] + (path[k] - path[k - 1]) * min(1.0, max(0.0, (reach - r0) / (r1 - r0)))
+        bearing = float(np.clip(math.atan2(aim[0], max(aim[1], 0.05)), -1.3, 1.3))
+        target_x = float(np.clip(roi_w * 0.5 + self._cfg.focal_ratio * roi_w * math.tan(bearing), 0.0, roi_w - 1.0))
+        us, vs = self._to_image(path[: len(nodes), 0], path[: len(nodes), 1], roi_w, roi_h)
+        return target_x, [float(v) for v in vs], [float(u) for u in us]
+
+    def _border_pieces(self, rails: list[np.ndarray]) -> np.ndarray:
+        """Mask of dash-sized blobs that merely continue a border whose ink is broken."""
+        found = np.zeros(len(self._dash_centroids), dtype=bool)
+        ends = [tuple(rail[i]) for rail in rails for i in (0, -1)]
+        left, right = self._dash_columns[:, 0], self._dash_columns[:, 1]
+        while ends:
+            x, y = ends.pop()
+            gap = np.minimum(np.abs(left - x), np.abs(right - x))
+            new = ~found & (gap <= _JOIN_GAP_PX) & (np.abs(self._dash_centroids[:, 1] - y) <= _PIECE_MAX_DY_PX)
+            found |= new
+            for i in np.flatnonzero(new):
+                ends += [(left[i], self._dash_centroids[i, 1]), (right[i], self._dash_centroids[i, 1])]
+        return found
+
+    def _dash_ends(self, index: int, last: np.ndarray, roi_w: int, roi_h: int) -> tuple[np.ndarray, np.ndarray] | None:
+        """Ground positions of the two ends of one dash, ordered the way the last path was driven."""
+        ys, xs = np.nonzero(self._dash_label_map == self._dash_ids[index])
+        if len(ys) < 4:
+            return None
+        ground = np.column_stack(self._to_ground(xs, ys, roi_w, roi_h))
+        mid = ground.mean(axis=0)
+        _, _, axes = np.linalg.svd(ground - mid, full_matrices=False)
+        along = (ground - mid) @ axes[0]
+        # Which end is ahead: the one the last path was heading to.
+        travel = last[-1] - last[0]
+        sign = 1.0 if float(axes[0] @ travel) >= 0.0 else -1.0
+        half = 0.5 * float(along.max() - along.min())
+        if half < _DASH_MIN_HALF_Z:
+            return None
+        return mid - sign * half * axes[0], mid + sign * half * axes[0]
+
     @staticmethod
     def _crosses_rail(rail_labels: np.ndarray, x0: float, y0: float, x1: float, y1: float) -> bool:
         """True if the straight segment between two ROI points touches a solid border."""
         steps = int(max(abs(x1 - x0), abs(y1 - y0))) + 1
         h, w = rail_labels.shape[:2]
-        xs = np.clip(np.rint(np.linspace(x0, x1, steps)).astype(int), 0, w - 1)
-        ys = np.clip(np.rint(np.linspace(y0, y1, steps)).astype(int), 0, h - 1)
-        return bool(np.any(rail_labels[ys, xs]))
+        t = np.arange(steps) / max(steps - 1, 1)
+        xs = np.rint(x0 + t * (x1 - x0)).astype(np.intp)
+        ys = np.rint(y0 + t * (y1 - y0)).astype(np.intp)
+        return bool(rail_labels[np.minimum(np.maximum(ys, 0), h - 1), np.minimum(np.maximum(xs, 0), w - 1)].any())
 
     def _fit_centerline(
         self,
@@ -893,17 +1073,18 @@ class LaneDetector:
 
         y_la_raw = (1.0 - self._cfg.lookahead_ratio) * max(roi_h - 1, 1)
         y_la = max(y_min, min(y_max, y_la_raw))
-        x_la = float(np.polyval(coeffs, y_la))
+        c2, c1, c0 = coeffs.tolist()
+        x_la = (c2 * y_la + c1) * y_la + c0
         la_fx = int(round(max(0.0, min(orig_w - 1.0, x_la * scale_x))))
         la_fy = int(round(max(0.0, min(orig_h - 1.0, (roi_y1_work + y_la) * scale_y))))
 
         half_w = max(roi_w * 0.5, 1.0)
-        lat_err = float(np.clip((x_la - half_w) / half_w, -1.0, 1.0))
+        lat_err = _clamp((x_la - half_w) / half_w, -1.0, 1.0)
 
         # Simple slope-based curvature proxy across detected span (avoids noisy quadratic bend)
-        x_top = float(np.polyval(coeffs, y_min))
-        x_bot = float(np.polyval(coeffs, y_max))
-        curvature = float(np.clip((x_top - x_bot) / max(roi_w * 2.0, 1.0), -1.0, 1.0))
+        x_top = (c2 * y_min + c1) * y_min + c0
+        x_bot = (c2 * y_max + c1) * y_max + c0
+        curvature = _clamp((x_top - x_bot) / max(roi_w * 2.0, 1.0), -1.0, 1.0)
         if not math.isfinite(curvature):
             curvature = 0.0
 
@@ -939,6 +1120,8 @@ class LaneDetector:
         bottom = float(dash_mask.shape[0] - 1)
         check_first = has_rails and init_band_x is not None and self._lost_frames == 0
         origin: tuple[float, float] | None = None
+        horizon = self._horizon_row(dash_mask.shape[0])
+        focal = self._cfg.focal_ratio * roi_w
         for b_idx in range(num_bands - 1, -1, -1):
             by1 = int(band_edges[b_idx])
             by2 = max(by1 + 1, int(band_edges[b_idx + 1]))
@@ -957,6 +1140,8 @@ class LaneDetector:
                 gated = [sx for sx in gated if not self._crosses_rail(rail_labels, sx, bottom, sx, yc)]
             if gated:
                 best_x = min(gated, key=lambda sx: abs(sx - ref_x))
+                if origin is not None and focal / (yc - horizon) - focal / (origin[1] - horizon) > _BAND_MAX_GAP_Z:
+                    break  # no lane marking is this far from the previous dash: wall base or clutter
                 if has_rails and origin is not None and self._crosses_rail(rail_labels, *origin, best_x, yc):
                     break  # everything farther up lies beyond a solid border
                 origin = (best_x, yc)
@@ -1008,10 +1193,25 @@ class LaneDetector:
         left, right = (
             ()
             if rail is None
-            else tuple((int(round(u * scale_x)), int(round((roi_y1 + v) * scale_y))) for u, v in rail)
+            else tuple(
+                zip(
+                    np.rint(rail[:, 0] * scale_x).astype(int).tolist(),
+                    np.rint((roi_y1 + rail[:, 1]) * scale_y).astype(int).tolist(),
+                )
+            )
             for rail in sides
         )
         return left, right
+
+    def _limited_error(self, dt: float) -> float:
+        """Smoothed error, moving no faster than the car itself could move the lane in the picture."""
+        error = float(np.clip(self._smoothed_error, -1.0, 1.0))
+        if self._cfg.max_err_rate > 0.0 and self._has_shown_error:
+            limit = self._cfg.max_err_rate * dt
+            error = max(self._shown_error - limit, min(self._shown_error + limit, error))
+        self._shown_error = error
+        self._has_shown_error = self._has_initialized_error
+        return error
 
     def detect(self, packet: FramePacket) -> LaneEstimate:
         """Detect the dashed lane centerline from a native-orientation BGR FramePacket."""
@@ -1031,15 +1231,10 @@ class LaneDetector:
             if self._cfg.resize_interpolation == "area"
             else cv2.INTER_LINEAR
         )
-        if orig_w != work_w or orig_h != work_h:
-            small = cv2.resize(image, (work_w, work_h), interpolation=interp)
-        else:
-            small = image
-
         roi_y1 = int(round(self._cfg.roi_top_ratio * work_h))
         roi_y2 = max(roi_y1 + 4, int(round(self._cfg.roi_bottom_ratio * work_h)))
         roi_y2 = min(work_h, roi_y2)
-        roi_bgr = small[roi_y1:roi_y2, :]
+        roi_bgr = _resize_roi(image, work_w, work_h, roi_y1, roi_y2, interp)
         roi_h, roi_w = roi_bgr.shape[:2]
 
         full_roi_box = (
@@ -1049,6 +1244,10 @@ class LaneDetector:
             int(round(roi_y2 * scale_y)),
         )
 
+        dt = _NOMINAL_DT_S if self._last_time is None else packet.timestamp - self._last_time
+        dt = max(_NOMINAL_DT_S, min(_MAX_DT_S, dt))  # late frames arrive in bursts: never less than nominal
+        self._last_time = packet.timestamp
+        self._path_age += 1
         trap_mask, row_active = self._get_trapezoid_mask(roi_h, roi_w)
         if self._auto:
             self._classify_surface(roi_bgr)
@@ -1072,7 +1271,18 @@ class LaneDetector:
         confidence = float(min(1.0, sum(matched_ws) / max(num_bands, 1)))
         from_rail = False
         rail_target_x = 0.0
-        if len(matched_ys) < 2 or confidence < self._cfg.min_confidence:
+        weak = len(matched_ys) < 2 or confidence < self._cfg.min_confidence
+        # Bands that end below the lookahead row saw only the dash that is about to leave the view.
+        short = not weak and min(matched_ys) > (1.0 - self._cfg.lookahead_ratio) * (roi_h - 1) + 0.5 * roi_h / num_bands
+        from_dashes = (
+            self._path_from_dashes(rail_labels, rails, roi_w, roi_h) if self._has_lock and (weak or short) else None
+        )
+        self._dashes_only = from_dashes is not None
+        if from_dashes is not None:
+            rail_target_x, matched_ys, matched_xs = from_dashes
+            used_border_fallback, from_rail = False, True
+            confidence = max(confidence, self._cfg.min_confidence)
+        elif weak:
             if self._has_lock and self._cfg.single_border_fallback:
                 rail_path = self._path_from_rail(rails, roi_w, roi_h)
                 if rail_path is not None:
@@ -1143,6 +1353,8 @@ class LaneDetector:
             )
             self._last_polyline = polyline
             self._last_lookahead = la_pt
+            if not used_border_fallback and len(matched_ys) >= 2:
+                self._path_px, self._path_age = np.column_stack([matched_xs, matched_ys]), 0
             if not self._has_initialized_error:
                 self._smoothed_error = raw_err
                 self._smoothed_curvature = raw_curv
@@ -1167,7 +1379,7 @@ class LaneDetector:
             return LaneEstimate(
                 status=TrackingStatus.TRACKING,
                 valid=True,
-                lateral_error=float(np.clip(self._smoothed_error, -1.0, 1.0)),
+                lateral_error=self._limited_error(dt),
                 curvature=float(self._smoothed_curvature),
                 confidence=confidence,
                 lookahead_point=la_pt,
@@ -1194,7 +1406,7 @@ class LaneDetector:
             return LaneEstimate(
                 status=TrackingStatus.COASTING,
                 valid=True,
-                lateral_error=float(np.clip(self._smoothed_error, -1.0, 1.0)),
+                lateral_error=self._limited_error(dt),
                 curvature=float(self._smoothed_curvature),
                 confidence=confidence,
                 lookahead_point=self._last_lookahead,
@@ -1223,7 +1435,7 @@ class LaneDetector:
         return LaneEstimate(
             status=TrackingStatus.LOST,
             valid=False,
-            lateral_error=float(np.clip(self._smoothed_error, -1.0, 1.0)),
+            lateral_error=self._limited_error(dt),
             curvature=float(self._smoothed_curvature),
             confidence=confidence,
             lookahead_point=None,

@@ -18,6 +18,7 @@ from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.hardware.protocol import UdpCommandClient
 from autonomous_rc.hardware.rtsp_reader import LatestFrameGrabber
 from autonomous_rc.perception import LaneDetector, OverlayRenderer
+from autonomous_rc.perception.types import TrackingStatus
 from conftest import FakeVideoCapture, MockUdpTransport, make_white_board_frame
 
 
@@ -43,6 +44,8 @@ class FakeBackend:
         self.estops = 0
         self.closed = False
         self.can_rearm = True
+        self.stall_cause: str | None = None
+        self.armed = True
 
     def open(self) -> None:
         self.log.append("open")
@@ -272,3 +275,90 @@ def test_estop_and_pause_override_the_turn_hold(live: Any, default_config: AppCo
     assert session._controller.holding_turn and held[-1].speed > 0.0
     session.handle_key(ord(key))
     assert all(c == ControlCommand.stop() for c in _feed(session, BLANK, 17, 6))
+
+
+def _stall(backend: FakeBackend, cause: str | None) -> None:
+    backend.stall_cause, backend.armed = cause, cause is None
+
+
+@pytest.mark.parametrize("cause", ["video", "link"])
+def test_stall_waits_and_driving_resumes_without_a_key(live: Any, default_config: AppConfig, cause: str) -> None:
+    session, made = _session(live, default_config)
+    session.handle_key(ord(" "))
+    _feed(session, GOOD, 0, 5)
+    _stall(made[0], cause)
+    assert session.poll_fault() is False
+    assert session.state == live.LiveState.WAITING and session.stall_cause == cause
+    assert _feed(session, GOOD, 30, 2) == [ControlCommand.stop()] * 2
+    _stall(made[0], None)
+    assert session.poll_fault() is False and session.state == live.LiveState.RUNNING
+    assert _feed(session, GOOD, 32, 1)[0].speed > 0.0
+
+
+@pytest.mark.parametrize("key", [" ", "x"])
+def test_pause_or_estop_while_waiting_cancels_the_resume(live: Any, default_config: AppConfig, key: str) -> None:
+    session, made = _session(live, default_config)
+    session.handle_key(ord(" "))
+    _stall(made[0], "video")
+    session.poll_fault()
+    session.handle_key(ord(key))
+    _stall(made[0], None)
+    session.poll_fault()
+    assert _feed(session, GOOD, 0, 5) == [ControlCommand.stop()] * 5
+    assert session.state == (live.LiveState.PAUSED if key == " " else live.LiveState.ESTOP)
+    assert made[0].estops == (1 if key == "x" else 0)
+
+
+def test_stall_never_starts_a_paused_car_and_a_long_one_is_a_fault(live: Any, default_config: AppConfig) -> None:
+    session, made = _session(live, default_config)
+    _stall(made[0], "video")
+    session.poll_fault()
+    session.handle_key(ord(" "))  # no picture: START is refused instead of being remembered
+    _stall(made[0], None)
+    session.poll_fault()
+    assert session.state == live.LiveState.PAUSED
+
+    session.handle_key(ord(" "))
+    _stall(made[0], "video")
+    session.poll_fault()
+    made[0].is_faulted, made[0].fault_reason = True, "video frame timeout"
+    made[0].stall_cause = None
+    assert session.poll_fault() is True
+    _feed(session, GOOD, 0, 3)
+    assert session.state == live.LiveState.FAULT
+
+
+def test_first_command_after_a_stall_has_no_kick_and_the_lost_timer_starts_again(
+    live: Any, default_config: AppConfig
+) -> None:
+    session, made = _session(live, default_config)
+    controller = session._controller
+    straight = session._detector.detect(FramePacket(0.0, 0, GOOD))
+    turn = replace(straight, lateral_error=0.4)  # scripted, so only the controller is tested
+    session.handle_key(ord(" "))
+    session._detector.detect = lambda packet: straight
+    _feed(session, GOOD, 0, 5)
+    session._detector.detect = lambda packet: replace(straight, status=TrackingStatus.LOST)
+    _feed(session, GOOD, 5, 10)
+    assert session._lost_since is not None and session.state == live.LiveState.RUNNING  # LOST when the video stops
+
+    session._detector.detect = lambda packet: turn
+    for old_pictures in (0, 1):
+        _stall(made[0], "video")
+        session.poll_fault()
+        session._detector.detect = lambda packet: replace(straight, lateral_error=-0.5)
+        _feed(session, GOOD, 59, old_pictures)  # shown while waiting; must not count as the previous error
+        session._detector.detect = lambda packet: turn
+        _feed(session, GOOD, 60, 1)
+        _stall(made[0], None)
+        (command,) = _feed(session, GOOD, 61, 1)
+        assert session.state == live.LiveState.RUNNING and session._lost_since is None
+        assert controller.last_debug.d_term == 0.0 and controller.last_debug.dt <= default_config.control.dt_max_s
+        assert command.wheel > 50.0 and command.speed > 0.0
+
+
+def test_timing_of_every_stage_is_reported(live: Any, default_config: AppConfig) -> None:
+    session, _ = _session(live, default_config)
+    session.process(FramePacket(0.0, 0, GOOD, grab_ms=30.0, convert_ms=5.0, queue_ms=1.0))
+    assert list(session.timing) == ["grab_ms", "convert_ms", "queue_ms", "perceive_ms", "control_ms", "send_ms"]
+    assert session.timing["grab_ms"] == 30.0 and session.timing["perceive_ms"] > session.timing["send_ms"] >= 0.0

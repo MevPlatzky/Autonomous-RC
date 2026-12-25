@@ -46,7 +46,7 @@ src/autonomous_rc/
 │   ├── rtsp_reader.py          # Low-latency FFmpeg options, sub-stream probing, Latest-Frame-Only grabber
 │   └── battery.py              # Discrete runtime estimator (Full / Medium / Empty) + telemetry hook
 └── backends/                   # Concrete CarBackend adapters
-    ├── physical.py             # PhysicalCarBackend (20 Hz heartbeat + >500 ms fail-safe watchdog)
+    ├── physical.py             # PhysicalCarBackend (20 Hz heartbeat; neutral after a 0.3 s stall, fault after 3.5 s)
     └── video_file.py           # VideoFileBackend (MP4 sequential playback + non-actuating command sink)
 scripts/
 ├── hardware_smoke_test.py      # Interactive CLI smoke test, HUD, E-stop, raw MP4 clip profiler
@@ -127,8 +127,8 @@ Add `--show` for a live preview window or `--no-record` to print throughput/dete
 python scripts/run_web.py             # simulator and real car
 python scripts/run_web.py --dry-run   # real camera, but no drive command is ever sent
 ```
-Open the printed `PC` address, or the `Phone` address from a phone on the same Wi-Fi (allow Python through the Windows firewall if asked). No internet or extra packages are needed. The default config is `config.live_v1.yaml`; the advanced panel in the cockpit can switch it while the car is stopped, and shows failed Wi-Fi sends.
-- **Config:** the first that exists of `config.live_v1.yaml` (tuned on a simulator calibrated from a real run), `config.night.yaml`, `config.tuned.yaml`; override with `--config`. Leave the speed cap at 100 % with `config.live_v1.yaml`: it drives slowly by itself, and a cap below about 60 % can stall the real car in turns.
+Open the printed `PC` address, or the `Phone` address from a phone on the same Wi-Fi (allow Python through the Windows firewall if asked). No internet or extra packages are needed. The default config is `config.live_v2.yaml`; the advanced panel in the cockpit can switch it while the car is stopped, and shows failed Wi-Fi sends.
+- **Config:** the first that exists of `config.live_v2.yaml` (tuned on a simulator calibrated from real runs, for the video delay left after the decoder fix), `config.live_v1.yaml`, `config.night.yaml`, `config.tuned.yaml`; override with `--config`. Leave the speed cap at 100 % with the `live` configs: they drive slowly by themselves, and a cap below about 60 % can stall the real car in turns.
 - **Board colour:** detected automatically; there is nothing to choose.
 - **Keys:** `SPACE` start/pause, `X` ESTOP, `+`/`-` speed cap. Leaving the cockpit stops the car.
 - **Safety:** the session always opens PAUSED. A real car also pauses when the controlling browser is silent for 2 seconds or the lane is lost.

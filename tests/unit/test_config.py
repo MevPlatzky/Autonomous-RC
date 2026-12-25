@@ -226,6 +226,12 @@ def test_new_driving_fields_default_to_previous_behaviour(default_config: AppCon
         ("control", "lost_hold_decay", 0.0),
         ("control", "lost_hold_speed", 101.0),
         ("control", "lost_hold_min_turn", 0.0),
+        ("safety", "stall_hold_s", 0.0),
+        ("safety", "stall_hold_s", 1.5),
+        ("safety", "stall_fault_s", 0.2),
+        ("safety", "stream_reopen_s", 0.1),
+        ("safety", "stream_reopen_s", 4.0),
+        ("car", "rtsp_decoder_threads", 0),
         ("perception", "turn_in_bias", 2.0),
         ("perception", "turn_in_full_z", 4.5),
         ("perception", "turn_in_left_extra_z", -0.1),
@@ -253,8 +259,9 @@ def test_night_configs_keep_the_calibrated_car(repo_root: Path, name: str) -> No
     assert 0.3 <= night.control.lost_hold_s <= 0.6
 
 
-def test_live_profile_loads_with_the_measured_car_and_untouched_calibration(repo_root: Path) -> None:
-    live, base = load_config(repo_root / "config.live_v1.yaml"), load_config(repo_root / "config.tuned.yaml")
+@pytest.mark.parametrize("name", ["config.live_v1.yaml", "config.live_v2.yaml"])
+def test_live_profile_loads_with_the_measured_car_and_untouched_calibration(repo_root: Path, name: str) -> None:
+    live, base = load_config(repo_root / name), load_config(repo_root / "config.tuned.yaml")
     assert (live.steering, live.throttle, live.safety, live.protocol) == (
         base.steering, base.throttle, base.safety, base.protocol,
     )
@@ -262,7 +269,8 @@ def test_live_profile_loads_with_the_measured_car_and_untouched_calibration(repo
     assert base.control.delay_comp == 0.0  # older configs drive exactly as before
     # The simulated car and the car model inside the controller must describe the same vehicle.
     lag_s = live.simulation.latency_frames / live.simulation.fps
-    assert abs(lag_s - live.control.plant_delay_s) < 0.03
+    # v2 expects a little more delay than its simulated car has: overestimating it is the safe side.
+    assert -0.03 < live.control.plant_delay_s - lag_s < (0.1 if name == "config.live_v2.yaml" else 0.03)
     assert live.simulation.steer_response_tau_s == live.control.plant_steer_tau_s
     assert live.simulation.max_speed_mps == live.control.plant_speed_mps
 
@@ -273,3 +281,12 @@ def test_out_of_range_delay_compensation_is_rejected(repo_root: Path, tmp_path: 
     bad.write_text(text.replace("  plant_delay_s: 0.26", "  plant_delay_s: 9.0"), encoding="utf-8")
     with pytest.raises(ValueError, match="plant_delay_s"):
         load_config(bad)
+
+
+@pytest.mark.parametrize(
+    "name", ["config.yaml", "config.tuned.yaml", "config.night.yaml", "config.live_v1.yaml", "config.live_v2.yaml"]
+)
+def test_old_files_get_the_stall_rules_and_single_thread_decoding(repo_root: Path, name: str) -> None:
+    cfg = load_config(repo_root / name)
+    assert (cfg.safety.stall_hold_s, cfg.safety.stall_fault_s, cfg.safety.stream_reopen_s) == (0.3, 3.5, 1.2)
+    assert cfg.car.rtsp_decoder_threads == 1

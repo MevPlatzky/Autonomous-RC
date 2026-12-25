@@ -89,13 +89,15 @@ def test_invalid_simulation_config_rejected(
 
 def test_strict_blindfold_packet_isolation(default_config: AppConfig) -> None:
     field_names = {f.name for f in fields(FramePacket)}
-    assert field_names == {"timestamp", "frame_idx", "image"}
+    timings = {"grab_ms", "convert_ms", "queue_ms"}  # filled by the live camera only
+    assert field_names == {"timestamp", "frame_idx", "image"} | timings
 
     with SimulatorBackend(default_config, track_name="dark_mat") as backend:
         pkt = backend.read_frame()
+        assert all(getattr(pkt, name) is None for name in timings)
         assert pkt is not None
         assert type(pkt) is FramePacket
-        assert set(vars(pkt).keys()) == {"timestamp", "frame_idx", "image"}
+        assert set(vars(pkt).keys()) == field_names
         assert not hasattr(pkt, "track")
         assert not hasattr(pkt, "pose")
         assert not hasattr(pkt, "centerline")

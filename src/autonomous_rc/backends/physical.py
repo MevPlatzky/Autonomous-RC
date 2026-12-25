@@ -1,4 +1,10 @@
-"""Physical Wi-Fi FPV RC car backend with 20 Hz heartbeat and >500ms fail-safe watchdog."""
+"""Physical Wi-Fi FPV RC car backend with a 20 Hz heartbeat and a two-step fail-safe watchdog.
+
+Silence means no new picture, or no packet that could be sent.
+1. Silent for safety.stall_hold_s: WAITING. The heartbeat repeats neutral, everything stays open, and
+   the backend accepts commands again by itself once pictures and sends are back.
+2. Silent for safety.stall_fault_s without a break: FAULTED_STOPPED, latched until a new backend.
+"""
 
 from __future__ import annotations
 
@@ -23,15 +29,12 @@ from autonomous_rc.hardware.rtsp_reader import LatestFrameGrabber
 
 LOG = logging.getLogger(__name__)
 SEND_ERROR_LOG_INTERVAL_S = 2.0
-# One lost packet is harmless: the heartbeat replaces it within 50 ms. The link counts as dead after
-# this many failed sends in a row, or this long without a successful one, whichever comes first.
-MAX_CONSECUTIVE_SEND_FAILURES = 4
-MAX_SEND_SILENCE_S = 0.3
 
 
 class _BackendState(str, Enum):
     CLOSED = "CLOSED"
     OPEN_ARMED = "OPEN_ARMED"
+    WAITING = "WAITING"
     ESTOPPED = "ESTOPPED"
     FAULTED_STOPPED = "FAULTED_STOPPED"
 
@@ -78,6 +81,9 @@ class PhysicalCarBackend(CarBackend):
                 rtsp_transport=config.car.rtsp_transport,
                 ffmpeg_options=config.car.rtsp_ffmpeg_options,
                 buffer_size=config.car.rtsp_buffer_size,
+                decoder_threads=config.car.rtsp_decoder_threads,
+                reopen_s=config.safety.stream_reopen_s,
+                give_up_s=config.safety.stall_fault_s,
             )
         )
         self._battery = (
@@ -93,6 +99,7 @@ class PhysicalCarBackend(CarBackend):
         self._link_ok = True
         self._send_failures = 0  # in a row; any successful send resets it
         self._send_failures_total = 0
+        self._send_error = ""
         self._last_send_ok = clock()
         self._released = False
         self._last_error_log = float("-inf")
@@ -101,6 +108,7 @@ class PhysicalCarBackend(CarBackend):
 
         self._state = _BackendState.CLOSED
         self._fault_reason: str | None = None
+        self._stall_cause: str | None = None
         self._desired_command = ControlCommand.stop()
         self._desired_raw = self._udp.neutral_raw
 
@@ -118,6 +126,19 @@ class PhysicalCarBackend(CarBackend):
     def fault_reason(self) -> str | None:
         with self._lock:
             return self._fault_reason
+
+    @property
+    def stall_cause(self) -> str | None:
+        """Why the car is held in neutral until video and link are back ("video" / "link"), or None."""
+        self._update_stall()
+        with self._lock:
+            return self._stall_cause if self._state == _BackendState.WAITING else None
+
+    @property
+    def armed(self) -> bool:
+        """True while motion commands are accepted."""
+        with self._lock:
+            return self._state == _BackendState.OPEN_ARMED
 
     @property
     def link_ok(self) -> bool:
@@ -179,12 +200,53 @@ class PhysicalCarBackend(CarBackend):
     def _control_loop(self) -> None:
         interval = self._config.safety.heartbeat_interval_s
         while not self._stop_event.is_set():
+            wait_s = interval
             try:
                 self._control_tick()
+                wait_s = min(interval, self._hold_left_s() or interval)
             except Exception as exc:  # this thread is the watchdog: it must outlive any error
                 LOG.exception("heartbeat tick failed")
                 self._enter_fault(f"heartbeat error: {exc}")
-            self._stop_event.wait(timeout=interval)
+            self._stop_event.wait(timeout=wait_s)
+
+    def _hold_left_s(self) -> float:
+        """Time until the newest picture is too old to drive on, so neutral is sent right then. 0: it is."""
+        left = self._config.safety.stall_hold_s - self._grabber.frame_age_ms() / 1000.0
+        return left + 0.001 if left > 0.0 else 0.0
+
+    def _update_stall(self) -> None:
+        """Enter WAITING when pictures or sends stopped, leave it when both are back."""
+        hold_s = self._config.safety.stall_hold_s
+        with self._lock:
+            if self._state == _BackendState.OPEN_ARMED:
+                if self._grabber.frame_age_ms() > hold_s * 1000.0:
+                    self._stall_cause = "video"
+                elif self._send_failures and self._clock() - self._last_send_ok > hold_s:
+                    self._stall_cause = "link"
+                else:
+                    return
+                self._state = _BackendState.WAITING
+                self._desired_command = ControlCommand.stop()
+                self._desired_raw = self._udp.neutral_raw
+            elif self._state == _BackendState.WAITING:
+                if self._send_failures == 0 and self._grabber.is_live(hold_s):
+                    self._state = _BackendState.OPEN_ARMED  # still neutral until the next command
+
+    def _silence_reason(self) -> str | None:
+        """The reason for a FAULT if video or link have been silent for longer than stall_fault_s."""
+        limit_s = self._config.safety.stall_fault_s
+        age_ms = self._grabber.frame_age_ms()
+        if age_ms > limit_s * 1000.0:
+            error = self._grabber.last_error
+            return f"video frame timeout ({age_ms:.0f} ms > {limit_s * 1000.0:.0f} ms)" + (f": {error}" if error else "")
+        with self._lock:
+            silence_s = self._clock() - self._last_send_ok
+            if self._send_failures and silence_s > limit_s:
+                return (
+                    f"command link failed ({self._send_failures} in a row, {silence_s:.2f} s without a sent packet): "
+                    f"{self._send_error}"
+                )
+        return None
 
     def _control_tick(self) -> None:
         with self._lock:
@@ -196,18 +258,11 @@ class PhysicalCarBackend(CarBackend):
             self._send_neutral()  # the burst may have been lost: repeat until close()
             return
 
-        # Watchdog: check stream connectivity and frame freshness (>500 ms default).
-        age_ms = self._grabber.frame_age_ms()
-        watchdog_ms = self._config.safety.watchdog_timeout_ms
-        if not self._grabber.is_connected:
-            reason = self._grabber.last_error or "video stream disconnected"
+        reason = self._silence_reason()
+        if reason is not None:
             self._trigger_fault(reason)
             return
-        if age_ms > watchdog_ms:
-            self._trigger_fault(
-                f"video frame timeout ({age_ms:.0f} ms > {watchdog_ms:.0f} ms)"
-            )
-            return
+        self._update_stall()
 
         with self._send_lock:
             with self._lock:
@@ -223,10 +278,7 @@ class PhysicalCarBackend(CarBackend):
             self._transmit(raw)
 
     def _transmit(self, raw: RawDriveCommand) -> bool:
-        """Send one packet with _send_lock held. A network error never raises.
-
-        Isolated errors are only counted; a run of them (see the limits above) latches a FAULT.
-        """
+        """Send one packet with _send_lock held. A network error never raises, it is only counted here."""
         try:
             self._udp.send_raw(raw.steering, raw.throttle)
         except OSError as exc:
@@ -234,16 +286,11 @@ class PhysicalCarBackend(CarBackend):
                 self._link_ok = False
                 self._send_failures += 1
                 self._send_failures_total += 1
-                failures = self._send_failures
-                silence_s = self._clock() - self._last_send_ok
+                self._send_error = str(exc)
             now = time.monotonic()
             if now - self._last_error_log >= SEND_ERROR_LOG_INTERVAL_S:
                 self._last_error_log = now
                 LOG.warning("command packet was not sent: %s", exc)
-            if failures >= MAX_CONSECUTIVE_SEND_FAILURES or silence_s >= MAX_SEND_SILENCE_S:
-                self._enter_fault(
-                    f"command link failed ({failures} in a row, {silence_s:.2f} s without a sent packet): {exc}"
-                )
             return False
         with self._lock:
             self._link_ok = True
@@ -293,9 +340,9 @@ class PhysicalCarBackend(CarBackend):
         return self._grabber.frame_age_ms()
 
     def send_command(self, command: ControlCommand) -> None:
-        """Clamp and transmit a canonical ControlCommand if OPEN_ARMED.
+        """Clamp and transmit a canonical ControlCommand if OPEN_ARMED (ignored while WAITING).
 
-        A send failure does not raise: repeated ones latch a fault (see is_faulted / fault_reason).
+        A send failure does not raise: see stall_cause, then is_faulted / fault_reason.
         """
         safe = command.clamped()
         raw = RawDriveCommand(
@@ -305,6 +352,7 @@ class PhysicalCarBackend(CarBackend):
         self._send_if_armed(safe, raw)
 
     def _send_if_armed(self, command: ControlCommand, raw: RawDriveCommand) -> None:
+        self._update_stall()
         with self._send_lock:
             with self._lock:
                 if self._state != _BackendState.OPEN_ARMED:

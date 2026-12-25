@@ -13,7 +13,7 @@ const TRACKS = {
   white_70x100_b: ["לוח לבן ב׳", "70×100 ס״מ"], white_45x130: ["לוח לבן ארוך", "45×130 ס״מ"],
 };
 const STATUS = {
-  connecting: "מתחבר", ready: "מוכן", tracking: "עוקב", holding: "מחזיק פנייה", lost: "אבד קו",
+  connecting: "מתחבר", ready: "מוכן", tracking: "עוקב", holding: "מחזיק פנייה", lost: "אבד קו", waiting: "ממתין לווידאו / שיהוק רשת",
   estop: "עצירת חירום", disconnected: "מנותק",
 };
 const ERRORS = {
@@ -21,6 +21,7 @@ const ERRORS = {
   rearm_first: "קודם צריך לשחרר את העצירה.", rearm_failed: "השחרור לא הצליח: אין תמונה מהרכב. נסו שוב.",
   stop_first: "קודם עוצרים את הרכב.", session_active: "כבר יש נסיעה פתוחה.", no_session: "הנסיעה נסגרה.",
   still_closing: "החיבור הקודם עדיין נסגר. נסו שוב בעוד כמה שניות.", busy: "אין תגובה מלולאת הנהיגה. נסו שוב.",
+  no_video: "אין כרגע תמונה או קשר לרכב. נסו שוב כשהם חוזרים.",
   not_connected: "אין חיבור לרכב.", track_missing: "תמונת המסלול חסרה בתיקייה reference/images.",
   stale_start: "לחיצת START התיישנה, כי בינתיים נשלחה עצירה. לחצו שוב.", shutting_down: "התוכנה נסגרת.",
   car_is_driving: "אי אפשר לנגן הקלטות בזמן שהרכב האמיתי נוסע.", lap_unavailable: "אפשר לסמן הקפה רק בזמן נסיעה.",
@@ -157,7 +158,8 @@ for (let i = 0; i < LEDS; i++) {
   $("leds").append(led);
 }
 const isOwner = () => state && state.owner === CLIENT;
-const running = () => state && state.phase === "open" && state.state === "RUNNING";
+const ACTIVE = ["RUNNING", "WAITING"]; // WAITING: video or network stalled, the drive goes on by itself
+const running = () => state && state.phase === "open" && ACTIVE.includes(state.state);
 
 function toast(text, ms = 3500) {
   $("toast").textContent = text; $("toast").hidden = !text;
@@ -249,7 +251,7 @@ function arc(steer, offset) {
   return d;
 }
 function render(s) {
-  const real = s.mode === "real", isRunning = s.state === "RUNNING" && s.phase === "open", race = s.race;
+  const real = s.mode === "real", isRunning = ACTIVE.includes(s.state) && s.phase === "open", race = s.race;
   $("status").dataset.s = s.status;
   text("statusText", (s.reconnecting ? "מתחבר מחדש…" : STATUS[s.status] || s.status) + (s.adv.record_error ? ", ההקלטה נכשלה" : ""));
   $("dryChip").hidden = !s.dry_run;
@@ -283,7 +285,7 @@ function render(s) {
   if (measured) [...dashes.children].forEach((n, i) => { n.className = i < Math.floor(race.progress * DASHES) ? "on" : ""; });
   text("lapNow", race.elapsed ? `הקפה ${race.lap_elapsed.toFixed(1)}` : "");
   text("lapLast", race.lap_times.length ? `אחרונה ${race.lap_times.at(-1).toFixed(1)}` : "");
-  $("lapBtn").hidden = !real; $("lapBtn").disabled = !isRunning;
+  $("lapBtn").hidden = !real; $("lapBtn").disabled = s.state !== "RUNNING";
   $("newRace").hidden = isRunning || s.state !== "PAUSED" || s.phase !== "open" || !race.elapsed;
 
   $("startBtn").firstElementChild.textContent = isRunning ? "PAUSE" : "START";
@@ -311,6 +313,9 @@ function veil(s) {
     main = s.phase === "error" ? "התרחשה תקלה והנסיעה הופסקה" : real ? "אין חיבור לרכב" : "הנסיעה נסגרה";
     if (s.phase === "unreachable") sub = "ודאו שהרכב דלוק ושהמחשב מחובר ל-Wi-Fi שלו (רשת בשם FPV).";
     else if (s.phase === "error") sub = (real ? `${stopText(s)}\n` : "") + "הפרטים במצב מתקדם.";
+  } else if (s.state === "WAITING") {
+    [main, button] = [STATUS.waiting, ""];
+    sub = s.link_ok ? "נשלחת פקודת עצירה. הנסיעה תמשיך לבד כשהתמונה תחזור." : "פקודות לא יוצאות מהמחשב. הנסיעה תמשיך לבד כשהקשר יחזור.";
   } else if (s.state === "RUNNING") {
     button = "";
   } else if (s.state === "ESTOP") {
@@ -373,7 +378,7 @@ async function showConfigs() {
 }
 function syncConfig(s) {
   const sel = $("cfgSel");
-  sel.disabled = reopening || s.phase === "connecting" || s.state === "RUNNING" || !isOwner();
+  sel.disabled = reopening || s.phase === "connecting" || ACTIVE.includes(s.state) || !isOwner();
   if (!info || reopening) return;
   if (sel.value !== s.adv.config) sel.value = s.adv.config;
   text("cfgNow", configLabel(s.adv.config));
@@ -391,7 +396,7 @@ $("cfgSel").addEventListener("change", async () => {
   if (!ok) store.set("rc-config", before || "");
 });
 const ADV = [["config", "config"], ["send failures in a row / total", "send_failures"], ["PID", null], ["lane", "lane"], ["confidence", "confidence"], ["lateral error", "lateral_error"],
-  ["curvature", "curvature"], ["preview turn", "preview_turn"], ["edge bias", "edge_bias"], ["detect+PID+send ms", "detect_ms"], ["frame age ms", "frame_age_ms"],
+  ["curvature", "curvature"], ["preview turn", "preview_turn"], ["edge bias", "edge_bias"], ["detect+PID+send ms", "detect_ms"], ["grab / convert / queue ms", ["grab_ms", "convert_ms", "queue_ms"]], ["detect / PID / send ms", ["perceive_ms", "control_ms", "send_ms"]], ["frame age ms", "frame_age_ms"],
   ["bytes steer/throttle", "bytes"], ["battery (estimate)", "battery"], ["rec. frames dropped", "record_dropped"], ["rec. error", "record_error"], ["message", "message"]];
 /* Read-only: the car decides by itself what it is driving on. */
 function showSurface(f) {
@@ -403,7 +408,8 @@ function showSurface(f) {
 function advanced(s) {
   syncConfig(s);
   showSurface(s.adv.surface);
-  const a = s.adv, rows = ADV.map(([label, key]) => [label, key ? a[key] : [a.kp, a.ki, a.kd].join(" / ")]);
+  const a = s.adv, ms = key => a.timing[key] === null ? "–" : a.timing[key].toFixed(1);
+  const rows = ADV.map(([label, key]) => [label, Array.isArray(key) ? key.map(ms) : key ? a[key] : [a.kp, a.ki, a.kd].join(" / ")]);
   rows.push(["wheel raw", s.wheel], ["off track", s.race.off_track], ["shortcuts", s.race.shortcuts], ["error", s.error]);
   $("advList").replaceChildren(...rows.filter(r => r[1] !== undefined && r[1] !== null && r[1] !== "")
     .flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: Array.isArray(v) ? v.join(" / ") : String(v) })]));

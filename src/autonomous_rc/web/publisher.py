@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from collections import deque
 import csv
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 import json
 import logging
 import math
@@ -33,16 +33,19 @@ JPEG_QUALITY = 70
 MAX_QUEUED_RECORD_FRAMES = 40
 META_FILE = "run_meta.json"
 DIAGNOSTICS_FILE = "diagnostics.csv"
+# Per frame, ms: wait + decode, colour conversion, wait for the control thread, detector, PID, UDP send.
+TIMING_KEYS = ("grab_ms", "convert_ms", "queue_ms", "perceive_ms", "control_ms", "send_ms")
 DIAGNOSTICS_HEADER = (
     "frame", "wall_time", "state", "lane", "confidence", "lateral_error", "edge_bias", "preview_heading",
     "detect_ms", "frame_age_ms", "send_failures_total", "fps",
+    *TIMING_KEYS,
 )
 
 
 def encode_jpeg(image: np.ndarray, max_width: int = STREAM_MAX_WIDTH, quality: int = JPEG_QUALITY) -> bytes:
     h, w = image.shape[:2]
     if w > max_width:
-        image = cv2.resize(image, (max_width, round(h * max_width / w)), interpolation=cv2.INTER_AREA)
+        image = cv2.resize(image, (max_width, round(h * max_width / w)), interpolation=cv2.INTER_LINEAR)
     ok, buf = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, quality])
     if not ok:
         raise RuntimeError("JPEG encoding failed")
@@ -58,6 +61,7 @@ class Diagnostics:
     detect_ms: float
     frame_age_ms: float | None
     send_failures_total: int | None
+    timing: dict[str, float | None] = field(default_factory=dict)  # TIMING_KEYS
 
 
 @dataclass(frozen=True)
@@ -228,6 +232,7 @@ class ViewPublisher:
     def _diagnostics_row(frame: ViewFrame) -> tuple[Any, ...]:
         lane, d = frame.lane, frame.diag
         age = d.frame_age_ms if d is not None else None
+        timing = [d.timing.get(key) if d is not None else None for key in TIMING_KEYS]
         return (
             d.wall_time if d is not None else frame.record_time,
             d.state if d is not None else "",
@@ -240,6 +245,7 @@ class ViewPublisher:
             f"{age:.1f}" if age is not None and math.isfinite(age) else "",
             d.send_failures_total if d is not None and d.send_failures_total is not None else "",
             f"{frame.fps:.2f}",
+            *(f"{ms:.2f}" if ms is not None else "" for ms in timing),
         )
 
     def _write_diagnostics(self, run_dir: Path) -> None:

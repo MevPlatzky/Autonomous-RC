@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections import deque
 from collections.abc import Callable
+import ctypes
 from dataclasses import dataclass, field
 import importlib.util
 import logging
@@ -27,7 +28,7 @@ from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.types import LaneEstimate, SurfaceInfo, TrackingStatus
 from autonomous_rc.simulation import build_track, list_available_tracks
-from autonomous_rc.web.publisher import Diagnostics, ViewFrame, ViewPublisher
+from autonomous_rc.web.publisher import TIMING_KEYS, Diagnostics, ViewFrame, ViewPublisher
 from autonomous_rc.web.sim_live import SimulatorLiveBackend
 
 LOG = logging.getLogger(__name__)
@@ -37,14 +38,16 @@ REAL_DEADMAN_S = 2.0
 SIM_DEADMAN_S = 10.0  # no safety role: only stops a forgotten simulation from burning CPU
 RECORD_TAIL_S = 1.5  # keep filming briefly after a stop, to see why the lane was lost
 MAX_STOP_EVENTS = 50
+ACTIVE = ("RUNNING", "WAITING")  # WAITING: a stalled drive that goes on by itself, so the car may move any moment
 # Offered in the UI. True marks a config that is faster in simulation but leaves the lane more often.
 CONFIG_CHOICES = {
+    "config.live_v2.yaml": False,
     "config.live_v1.yaml": False,
     "config.night.yaml": False,
     "config.night_fast.yaml": True,
     "config.tuned.yaml": False,
 }
-DEFAULT_CONFIGS = ("config.live_v1.yaml", "config.night.yaml", "config.tuned.yaml")  # the first that exists
+DEFAULT_CONFIGS = ("config.live_v2.yaml", "config.live_v1.yaml", "config.night.yaml", "config.tuned.yaml")  # the first that exists
 ACTIONS = ("start", "pause", "rearm", "faster", "slower", "lap", "new_race")
 _KEY = {"rearm": ord("e"), "faster": ord("+"), "slower": ord("-")}
 
@@ -127,6 +130,8 @@ class _Race:
     recorded_s: float = 0.0
     tail_s: float = 0.0
     stop_events: list[dict[str, Any]] = field(default_factory=list)  # why the car stopped, for run_meta.json
+    # Short video / link stalls. duration: seconds in WAITING (the silence began about stall_hold_s earlier).
+    stalls: list[dict[str, Any]] = field(default_factory=list)
 
 
 class DriveSession:
@@ -160,7 +165,8 @@ class DriveSession:
         # Bumped by every stop. START must quote the current value, so a START that was delayed on
         # the network and arrives after a PAUSE can never move the car.
         self._epoch = 0
-        self._was_running = False
+        self._was_active = False
+        self._stall: tuple[float, float, str] | None = None  # the open one: clock, recording time, cause
         self._reconnecting = False
         self._stop = threading.Event()
         self._estop = threading.Event()
@@ -233,7 +239,7 @@ class DriveSession:
         if snap["phase"] != "open":
             raise SessionError("not_connected")
         # Anyone may stop the car; only the controlling browser may do more while it is moving.
-        if action != "pause" and snap["state"] == "RUNNING" and client != self.owner:
+        if action != "pause" and snap["state"] in ACTIVE and client != self.owner:
             raise SessionError("not_owner")
         req = _Request(action, client, epoch)
         with self._lock:
@@ -265,6 +271,8 @@ class DriveSession:
 
     # ------------------------------------------------------------------ control thread
     def _run(self) -> None:
+        if sys.platform == "win32":  # HIGHEST for this thread (-2 = itself): go before recording and streaming
+            ctypes.windll.kernel32.SetThreadPriority(ctypes.c_void_p(-2), 2)
         live: Any = None
         final = "closed"
         try:
@@ -313,8 +321,7 @@ class DriveSession:
             if live.backend is not last_backend:  # reconnected: frame numbering restarted
                 last_backend, last_idx, last_ts = live.backend, -1, None
 
-            running = live.state.value == "RUNNING"
-            if running and self._clock() - self._beat > self._deadman_s:
+            if live.state.value in ACTIVE and self._clock() - self._beat > self._deadman_s:
                 live.handle_key(ord(" "))
                 self._reason = "deadman"
 
@@ -330,7 +337,8 @@ class DriveSession:
                 self._refresh()
                 continue
             last_idx = packet.frame_idx
-            running = live.state.value == "RUNNING"
+            running = live.state.value == "RUNNING"  # the race clock stands still while WAITING
+            active = live.state.value in ACTIVE
 
             t0 = time.perf_counter()
             lane, command = live.process(packet)  # detect -> PID -> send_command
@@ -346,7 +354,7 @@ class DriveSession:
             elif self._reason == "lost" and lane.status == TrackingStatus.TRACKING:
                 self._reason = "lost_found"
             self._advance_race(live, running, dt)
-            self._publish(live, packet, lane, command, running, dt)
+            self._publish(live, packet, lane, command, active, dt)
             self._refresh()
 
     def _measure_fps(self) -> None:
@@ -390,10 +398,12 @@ class DriveSession:
     def _apply(self, live: Any, req: _Request) -> str | None:
         state = live.state.value
         if req.action == "start":
-            if state == "RUNNING":
+            if state in ACTIVE:
                 return None
             if state != "PAUSED":
                 return "rearm_first"
+            if getattr(live.backend, "stall_cause", None):
+                return "no_video"
             with self._lock:
                 if req.epoch != self._epoch:
                     return "stale_start"
@@ -402,12 +412,14 @@ class DriveSession:
             self.owner = req.client
             self._beat = self._clock()
             live.handle_key(ord(" "))
+            if live.state.value != "RUNNING":  # the video stopped just now
+                return "no_video"
             self._reason = "running"
             if not self._race.active:
                 self._race.active = True
                 self._start_recording(live)
         elif req.action == "pause":
-            if state == "RUNNING":
+            if state in ACTIVE:
                 live.handle_key(ord(" "))
                 self._reason = "ready"
         elif req.action == "rearm":
@@ -476,12 +488,12 @@ class DriveSession:
             self.publisher.begin_recording(self._run_name(), live.backend.get_metadata())
 
     def _publish(
-        self, live: Any, packet: FramePacket, lane: LaneEstimate, command: ControlCommand, running: bool, dt: float
+        self, live: Any, packet: FramePacket, lane: LaneEstimate, command: ControlCommand, active: bool, dt: float
     ) -> None:
         race = self._race
         record_time = None
         if race.active and self.options.record:
-            race.tail_s = 0.0 if running else race.tail_s + dt
+            race.tail_s = 0.0 if active else race.tail_s + dt
             if race.tail_s <= RECORD_TAIL_S:
                 record_time = race.recorded_s
                 race.recorded_s += max(dt, 1e-3)
@@ -496,6 +508,7 @@ class DriveSession:
                 detect_ms=self._detect_ms,
                 frame_age_ms=self._age_ms,
                 send_failures_total=getattr(backend, "send_failures_total", None),
+                timing=live.timing,
             )
         self.publisher.publish(ViewFrame(packet, lane, command, self._fps, record_time, diag))
 
@@ -520,11 +533,12 @@ class DriveSession:
                 "off_track": race.off_track if o.mode == "sim" else None,
                 "shortcuts": race.shortcuts if o.mode == "sim" else None,
                 "stop_events": race.stop_events,
+                "stalls": race.stalls,
             }
         )
 
     def _note_stop(self) -> None:
-        """Remember when and why the session left RUNNING. t is on the clock of telemetry.csv."""
+        """Remember when and why the drive ended. t is on the clock of telemetry.csv."""
         live, race = self._live, self._race
         state = live.state.value if self._phase == "open" else self._phase.upper()
         if self._phase == "error":
@@ -538,6 +552,17 @@ class DriveSession:
         if len(race.stop_events) < MAX_STOP_EVENTS:
             race.stop_events.append({"t": round(race.recorded_s, 2), "state": state, "reason": reason})
 
+    def _note_stall(self, waiting: bool) -> None:
+        """Log each stall for run_meta.json when it ends."""
+        if waiting and self._stall is None:
+            self._stall = (self._clock(), self._race.recorded_s, self._live.stall_cause)
+            self._command = ControlCommand.stop()  # what the car gets now, although no new picture says so
+        elif not waiting and self._stall is not None:
+            (started, t, cause), self._stall = self._stall, None
+            if len(self._race.stalls) < MAX_STOP_EVENTS:
+                duration = round(self._clock() - started, 2)
+                self._race.stalls.append({"t": round(t, 2), "duration": duration, "cause": cause})
+
     # --- snapshot
     def _status(self, state: str) -> str:
         if self._reconnecting:
@@ -548,6 +573,8 @@ class DriveSession:
             return "estop"
         if state == "FAULT":
             return "disconnected"
+        if state == "WAITING" or getattr(getattr(self._live, "backend", None), "stall_cause", None):
+            return "waiting"
         if state == "PAUSED":
             return "lost" if self._reason == "lost" else "ready"
         if getattr(getattr(self._live, "_controller", None), "holding_turn", False) is True:
@@ -557,16 +584,22 @@ class DriveSession:
         return "tracking"
 
     def _refresh(self) -> None:
-        running = self._live is not None and self._phase == "open" and self._live.state.value == "RUNNING"
-        if self._was_running and not running:
+        state = self._live.state.value if self._live is not None and self._phase == "open" else ""
+        self._note_stall(state == "WAITING")
+        active = state in ACTIVE
+        if self._was_active and not active:
             with self._lock:
                 self._epoch += 1
             self._note_stop()
-        self._was_running = running
+        self._was_active = active
         self._snapshot = self._build_snapshot()
 
     def _surface(self) -> dict[str, Any] | None:
         return surface_dict(getattr(getattr(self._live, "_detector", None), "surface", None))
+
+    def _timing(self) -> dict[str, float | None]:
+        timing = getattr(self._live, "timing", {})
+        return {k: round(timing[k], 2) if timing.get(k) is not None else None for k in TIMING_KEYS}
 
     def _build_snapshot(self) -> dict[str, Any]:
         self._seq += 1
@@ -577,6 +610,7 @@ class DriveSession:
             "config": self._config_name,
             "surface": self._surface(),
             "detect_ms": round(self._detect_ms, 1),
+            "timing": self._timing(),
             "kp": self._cfg.control.kp,
             "ki": self._cfg.control.ki,
             "kd": self._cfg.control.kd,
@@ -690,7 +724,7 @@ class SessionManager:
         session = self._current
         if session is None or session.options.mode != "real":
             return False
-        return bool(session.snapshot()["state"] == "RUNNING")
+        return bool(session.snapshot()["state"] in ACTIVE)
 
     def tracks(self) -> list[dict[str, Any]]:
         manifest = REPO_ROOT / "sim_tracks.yaml"

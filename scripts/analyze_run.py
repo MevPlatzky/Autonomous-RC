@@ -34,7 +34,7 @@ from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.core.types import FramePacket
 from autonomous_rc.perception import lane_detector
 
-CONFIG_ORDER = ("config.live_v1.yaml", "config.night.yaml", "config.tuned.yaml", "config.yaml")
+CONFIG_ORDER = ("config.live_v2.yaml", "config.live_v1.yaml", "config.night.yaml", "config.tuned.yaml", "config.yaml")
 OVERHEAD_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
 
 STALL_S = 0.15  # longer frame intervals count as a stream stall
@@ -50,6 +50,14 @@ SEPARATION_S = 1.5
 SHEET_OFFSETS_S = (-0.8, -0.3, 0.0, 0.5)
 MOTION_LAG_S = 0.3  # a slow start is invisible between neighbouring frames
 WARMUP_ROWS = 12  # stopped frames fed to the detector before each drive
+# Stage timings of diagnostics.csv, in the order in which they happen. The picture arrives after the first.
+STAGES = ("grab_ms", "convert_ms", "queue_ms", "perceive_ms", "control_ms", "send_ms")
+YAW_STRIP = (0.06, 0.53)  # picture rows (share of height) above the road, where only a yaw moves the scene
+FIT_DT = 0.04
+FIT_DELAYS = 21  # pure delays 0 .. 0.8 s in steps of FIT_DT
+FIT_LAGS_S = np.arange(0.0, 0.61, 0.04)
+MIN_FIT_S = 5.0  # driving time needed for a steering delay
+MIN_FIT_R2 = 0.35  # five real runs: 0.50 to 0.90, with the commands of another run at most 0.14
 
 
 @dataclass
@@ -68,6 +76,7 @@ class Run:
     border: np.ndarray | None = None  # signed bottom border offset from the centre, NaN = none
     profiles: Counter[str] = field(default_factory=Counter)
     fpv_motion_s: float | None = None
+    yaw_rate: np.ndarray | None = None  # picture widths per second since the previous row, + = right
 
     @property
     def driving(self) -> np.ndarray:
@@ -86,6 +95,17 @@ class Run:
             return gaps
         wall = np.diff(self.diagnostics["wall_time"])
         return np.where(np.isfinite(wall), wall, gaps)
+
+
+@dataclass(frozen=True)
+class SteeringDelay:
+    """Time from a wheel command until the picture shows the turn."""
+
+    delay_s: float
+    lag_s: float
+    r2: float  # share of the yaw rate that the commands explain
+    low_s: float  # totals that fit almost as well
+    high_s: float
 
 
 @dataclass
@@ -159,7 +179,7 @@ def _load_diagnostics(run: Run) -> None:
     rows = [by_frame.get(int(f), {}) for f in run.frame]
     run.diagnostics = {
         key: np.array([_float(r.get(key)) for r in rows])
-        for key in ("wall_time", "lateral_error", "detect_ms", "frame_age_ms", "send_failures_total")
+        for key in ("wall_time", "lateral_error", "detect_ms", "frame_age_ms", "send_failures_total", *STAGES)
     }
     run.diagnostics["state"] = np.array([r.get("state") or "" for r in rows])
     run.lane = np.array([r.get("lane") or "" for r in rows])
@@ -248,6 +268,51 @@ def fps_sag(run: Run) -> tuple[float, float, float] | None:
     return float(t[a]), float(t[b]), float(fps[a : b + 1].min())
 
 
+def steering_delay(run: Run) -> SteeringDelay | None:
+    """Fit yaw rate = commanded wheel * commanded speed, after a pure delay and a first-order lag.
+
+    Left and right get their own gain because the car turns differently to each side. None: not enough
+    steering, or the picture does not follow the commands well enough.
+    """
+    t = run.time
+    if run.yaw_rate is None or float(run.dt[run.driving].sum()) < MIN_FIT_S:
+        return None
+    grid = np.arange(t[0], t[-1], FIT_DT)
+    held = np.clip(np.searchsorted(t, grid, side="right") - 1, 0, len(t) - 1)
+    speed = run.speed[held] / 100.0
+    wheel = (run.wheel[held] - 50.0) / 50.0
+    inputs = np.stack([np.minimum(wheel, 0.0) * speed, np.maximum(wheel, 0.0) * speed, speed], axis=1)
+    if np.any(np.abs(inputs[:, :2]).sum(axis=0) * FIT_DT < 0.1):
+        return None  # one side was hardly used
+
+    rate = np.pad(run.yaw_rate[1:], 1, mode="edge")
+    rate = np.median(np.stack([rate[:-2], rate[1:-1], rate[2:]]), axis=0)  # drops single wrong matches
+    yaw = np.interp(grid, (t[1:] + t[:-1]) / 2.0, rate)  # NaN next to a missing value
+    rows = np.flatnonzero(np.isfinite(yaw) & (speed > 0.0))
+    if len(rows) * FIT_DT < MIN_FIT_S:
+        return None
+    alpha = (FIT_DT / (FIT_LAGS_S + FIT_DT))[:, None]
+    lagged = np.zeros((len(grid), len(FIT_LAGS_S), inputs.shape[1]))
+    state = lagged[0]
+    for i, now in enumerate(inputs):
+        state = lagged[i] = state + alpha * (now - state)
+
+    target = yaw[rows]
+    power = max(float(np.sum((target - target.mean()) ** 2)), 1e-9)
+    fits = []
+    for k in range(FIT_DELAYS):
+        padded = np.concatenate([np.zeros((k, *lagged.shape[1:])), lagged])[rows]
+        for j, lag in enumerate(FIT_LAGS_S):
+            gains = np.linalg.lstsq(padded[:, j], target, rcond=None)[0]
+            r2 = 1.0 - float(np.sum((target - padded[:, j] @ gains) ** 2)) / power
+            fits.append((r2, k * FIT_DT, float(lag), gains))
+    r2, delay, lag, gains = max(fits, key=lambda f: f[0])
+    if r2 < MIN_FIT_R2 or min(gains[:2]) <= 0.0 or delay >= (FIT_DELAYS - 1) * FIT_DT:
+        return None
+    close = [f[1] + f[2] for f in fits if f[0] >= r2 - 0.01]
+    return SteeringDelay(delay, lag, r2, min(close), max(close))
+
+
 # --- re-detection
 
 
@@ -293,8 +358,13 @@ def bottom_border_offset(estimate: Any, width: int, height: int) -> float:
     return min(offsets, key=abs) if offsets else float("nan")
 
 
+def _yaw_strip(small: np.ndarray) -> np.ndarray:
+    top, bottom = (int(share * small.shape[0]) for share in YAW_STRIP)
+    return np.float32(cv2.cvtColor(small[top:bottom], cv2.COLOR_BGR2GRAY))
+
+
 def redetect(run: Run, cfg: AppConfig) -> str | None:
-    """Fill lane, error (unless diagnostics gave them), borders and first motion. Returns the profile."""
+    """Fill lane, error (unless diagnostics gave them), borders, first motion and yaw rate. Returns the profile."""
     video = run.path / "original.mp4"
     if not video.is_file():
         return None
@@ -306,8 +376,9 @@ def redetect(run: Run, cfg: AppConfig) -> str | None:
         wanted[first:a] = True
         resets.append(first)
         free = b + 1
+    scored = wanted.copy()
     if run.lane is not None:
-        wanted[1::2] = False  # only the line crossings are needed: half the frames show them
+        scored[1::2] = False  # only the line crossings are needed: half the frames show them
     profile = getattr(lane_detector, "AUTO_PROFILE", None)
     if profile is None:
         recorded = run.meta.get("profile")
@@ -318,7 +389,21 @@ def redetect(run: Run, cfg: AppConfig) -> str | None:
     lane, error, border = np.full(n, "", dtype="<U8"), np.full(n, np.nan), np.full(n, np.nan)
     past: list[tuple[float, np.ndarray]] = []  # the last MOTION_LAG_S of pictures
     since, moving = 0.0, 0
+    yaw_rate = np.full(n, np.nan)
+    before: tuple[int, np.ndarray] | None = None
+    window: np.ndarray | None = None
     for i, small in _read_small(video, wanted, cfg.perception):
+        strip = _yaw_strip(small)
+        if window is None:
+            window = cv2.createHanningWindow(strip.shape[::-1], cv2.CV_32F)
+        gap = run.time[i] - run.time[i - 1] if i else 0.0
+        if before is not None and before[0] == i - 1 and 0.005 < gap < 2.0 * STALL_S:
+            (shift, _), response = cv2.phaseCorrelate(before[1], strip, window)
+            if response > 0.05:
+                yaw_rate[i] = -shift / small.shape[1] / gap  # the scene moves against the nose
+        before = (i, strip)
+        if not scored[i]:
+            continue
         if resets and i >= resets[0]:
             resets.pop(0)
             detector.reset()
@@ -343,6 +428,7 @@ def redetect(run: Run, cfg: AppConfig) -> str | None:
     if run.lane is None:
         run.lane, run.error = lane, error
     run.border = border
+    run.yaw_rate = yaw_rate
     return profile
 
 
@@ -611,6 +697,30 @@ def _pinned_text(run: Run) -> str:
     return (text or "none") + (f" (+{len(spans) - 12} more)" if len(spans) > 12 else "")
 
 
+def _stage_lines(diag: dict[str, np.ndarray], driving: np.ndarray) -> list[str]:
+    """Where the time of a frame goes; nothing for runs that were recorded without the stage columns."""
+    stages = {key: diag[key][driving] for key in STAGES if key in diag}
+    known = {key: v[np.isfinite(v)] for key, v in stages.items() if np.any(np.isfinite(v))}
+    if not known:
+        return []
+    parts = [f"{k.removesuffix('_ms')} {np.percentile(v, 50):.1f}/{np.percentile(v, 95):.1f}" for k, v in known.items()]
+    total = np.sum([v for k, v in stages.items() if k != "grab_ms"], axis=0)
+    return ["Stages       : " + ", ".join(parts) + " ms (p50/p95)", "  Arrival -> command: " + _percentiles(total)]
+
+
+def _video_stall_text(run: Run) -> str | None:
+    """Short waits that the car recovered from by itself, as logged in run_meta.json."""
+    logged = run.meta.get("stalls")
+    if not isinstance(logged, list):
+        return None
+    items = [
+        f"{_float(str(s.get('t'))):.2f} s ({_float(str(s.get('duration'))):.2f} s, {s.get('cause') or 'unknown'})"
+        for s in logged
+        if isinstance(s, dict)
+    ]
+    return (", ".join(items[:8]) or "none") + (f" (+{len(items) - 8} more)" if len(items) > 8 else "")
+
+
 def _stop_text(run: Run) -> list[str]:
     lines = []
     for key, value in run.meta.items():
@@ -670,6 +780,18 @@ def report_lines(run: Run, config_text: str, lane_source: str, moments: list[Mom
     missing = "not recorded in this run"
     out.append("Detect time  : " + (_percentiles(diag["detect_ms"][driving]) if diag else missing))
     out.append("Frame age    : " + (_percentiles(diag["frame_age_ms"][driving]) if diag else missing))
+    out += _stage_lines(diag, driving) if diag else []
+    waits = _video_stall_text(run)
+    if waits is not None:
+        out.append(f"Waited out   : {waits}")
+    fit = steering_delay(run)
+    if fit is not None:
+        out.append(
+            f"Steer delay  : {fit.delay_s + fit.lag_s:.2f} s from command to turning picture, ESTIMATE "
+            f"({fit.delay_s:.2f} pure delay + {fit.lag_s:.2f} lag; {fit.low_s:.2f}-{fit.high_s:.2f} fit alike; R2 {fit.r2:.2f})"
+        )
+    else:
+        out.append("Steer delay  : " + ("unknown (no video)" if run.yaw_rate is None else "not enough steering for an estimate"))
     if diag and np.any(np.isfinite(diag["send_failures_total"])):
         failed, grew = send_failures(diag["send_failures_total"])
         when = " at " + ", ".join(f"{t[i]:.2f}" for i in grew[:8]) + " s" if len(grew) else ""

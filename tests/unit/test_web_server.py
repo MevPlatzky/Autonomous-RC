@@ -276,8 +276,10 @@ def test_config_is_chosen_per_session_from_a_fixed_list(serve: Callable[..., Api
     info = api.get("/api/info")[1]
     assert info["config"] == "config.tuned.yaml"
     listed = {c["name"]: c["experimental"] for c in info["configs"]}
-    if listed.pop("config.live_v1.yaml", None) is not None:  # optional file, but always offered first
-        assert info["configs"][0] == {"name": "config.live_v1.yaml", "experimental": False}
+    live = [name for name in ("config.live_v2.yaml", "config.live_v1.yaml") if name in listed]  # optional files
+    assert info["configs"][: len(live)] == [{"name": name, "experimental": False} for name in live]
+    for name in live:
+        del listed[name]
     assert listed == {
         "config.night.yaml": False, "config.night_fast.yaml": True, "config.tuned.yaml": False,
     }
@@ -290,6 +292,91 @@ def test_config_is_chosen_per_session_from_a_fixed_list(serve: Callable[..., Api
 
 def _net_down(payload: bytes, address: tuple[str, int]) -> None:
     raise OSError(10051, "network unreachable")
+
+
+class Stall:
+    """Freezes the fake camera, or makes every send fail."""
+
+    def __init__(self, car: FakeCar, cause: str) -> None:
+        self._car, self._cause, self._end = car, cause, threading.Event()
+        self._read, self._send = car.capture.read, car.transport.send
+
+    def start(self) -> None:
+        if self._cause == "link":
+            self._car.transport.send = _net_down  # type: ignore[method-assign]
+        else:
+            self._car.capture.read = lambda: (self._end.wait(10.0), self._read())[1]  # type: ignore[method-assign]
+
+    def stop(self) -> None:
+        self._end.set()
+        self._car.capture.read = self._read  # type: ignore[method-assign]
+        self._car.transport.send = self._send  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize("cause", ["video", "link"])
+def test_one_second_stall_is_survived_and_logged(serve: Callable[..., Api], tmp_path: Path, cause: str) -> None:
+    car = FakeCar()
+    api = serve(real_backend_factory=car)
+    api.post("/api/session", {**REAL, "record": True})
+    api.wait(lambda s: s["phase"] == "open" and s["fps"] > 0)
+    stall = Stall(car, cause)
+    with Heart(api):
+        api.action("start")
+        api.wait(lambda s: s["race"]["elapsed"] > 0.3)
+        stall.start()
+        state = api.wait(lambda s: s["state"] == "WAITING", timeout=1.0)
+        assert state["status"] == "waiting" and state["speed"] == 0 and state["recording"]
+        elapsed = state["race"]["elapsed"]
+        time.sleep(0.75)
+        assert api.state()["state"] == "WAITING"
+        stall.stop()
+        state = api.wait(lambda s: s["state"] == "RUNNING" and s["speed"] > 0, timeout=2.0)
+        assert state["race"]["elapsed"] - elapsed < 0.6  # the wait itself is not race time
+        assert set(state["adv"]["timing"]) == set(web_publisher.TIMING_KEYS)
+        assert state["adv"]["timing"]["grab_ms"] > 0 and state["adv"]["timing"]["convert_ms"] is None
+        api.wait(lambda s: s["race"]["elapsed"] > elapsed + 0.3)
+        api.action("pause")
+    _, meta, _, rows = _recorded_run(api, tmp_path / "runs")
+    assert [e["reason"] for e in meta["stop_events"]] == ["paused_by_user"]
+    (event,) = meta["stalls"]
+    assert event["cause"] == cause and 0.6 < event["duration"] < 1.6 and event["t"] > 0.2
+    states = [r["state"] for r in rows]
+    assert "WAITING" in states and "RUNNING" in states[states.index("WAITING"):]
+
+
+@pytest.mark.parametrize("stopper", ["pause", "estop", "deadman"])
+def test_a_stop_during_a_stall_cancels_the_resume(serve: Callable[..., Api], stopper: str) -> None:
+    api, car = _open_real(serve)
+    stall = Stall(car, "video")
+    api.action("start")
+    api.wait(lambda s: s["speed"] > 0)
+    if stopper == "deadman":
+        time.sleep(1.3)  # the browser is gone: 2 s without a heartbeat end inside the stall
+    stall.start()
+    api.wait(lambda s: s["state"] == "WAITING", timeout=1.0)
+    if stopper == "pause":
+        assert api.action("pause", client="another-phone")[0] == 200
+    elif stopper == "estop":
+        assert api.post("/api/estop")[0] == 200
+    expected = "ESTOP" if stopper == "estop" else "PAUSED"
+    api.wait(lambda s: s["state"] == expected, timeout=2.0)
+    car.transport.clear()
+    stall.stop()
+    with Heart(api):
+        time.sleep(0.6)
+        assert api.state()["state"] == expected and set(car.packets()) == {NEUTRAL}
+
+
+def test_start_that_meets_a_beginning_stall_is_refused_cleanly(
+    serve: Callable[..., Api], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api, car = _open_real(serve)
+    live = api.server.manager.current._live
+    # The video stops between the check of the session and the one of the state machine.
+    monkeypatch.setattr(live, "handle_key", lambda key: True)
+    assert api.action("start") == (409, {"ok": False, "error": "no_video"})
+    state = api.state()
+    assert state["state"] == "PAUSED" and state["reason"] == "ready" and not car.moving()
 
 
 def test_send_error_becomes_a_fault_and_estop_reports_what_was_sent(serve: Callable[..., Api]) -> None:
@@ -636,7 +723,7 @@ def test_gallery_lists_plays_and_survives_corrupt_files(serve: Callable[..., Api
 
 def test_default_config_prefers_live_then_night_then_tuned(tmp_path: Path) -> None:
     assert default_config_path(tmp_path).name == "config.tuned.yaml"
-    for name in ("config.tuned.yaml", "config.night.yaml", "config.live_v1.yaml"):
+    for name in ("config.tuned.yaml", "config.night.yaml", "config.live_v1.yaml", "config.live_v2.yaml"):
         (tmp_path / name).write_text("")
         assert default_config_path(tmp_path).name == name
 
@@ -671,7 +758,8 @@ def _recorded_run(api: Api, runs: Path) -> tuple[Path, dict[str, Any], list[dict
         assert tuple(telemetry.fieldnames or ()) == CSV_HEADER == ("time", "frame", "wheel", "speed")
         assert ",".join(diagnostics.fieldnames or ()) == (
             "frame,wall_time,state,lane,confidence,lateral_error,edge_bias,preview_heading,"
-            "detect_ms,frame_age_ms,send_failures_total,fps"
+            "detect_ms,frame_age_ms,send_failures_total,fps,"
+            "grab_ms,convert_ms,queue_ms,perceive_ms,control_ms,send_ms"
         )
         return run, json.loads((run / "run_meta.json").read_text(encoding="utf-8")), list(telemetry), list(diagnostics)
 
@@ -706,6 +794,8 @@ def test_recording_has_aligned_diagnostics_and_says_why_the_car_stopped(
     assert {"RUNNING", "PAUSED"} <= {r["state"] for r in rows} and {r["lane"] for r in rows} <= {"TRACKING", "COASTING", "LOST"}
     assert all(float(r["frame_age_ms"]) >= 0 and float(r["detect_ms"]) > 0 for r in rows)
     assert rows[0]["send_failures_total"] == "0"
+    assert all(float(r["grab_ms"]) > 0 and float(r["perceive_ms"]) > float(r["send_ms"]) >= 0 for r in rows)
+    assert all(r["convert_ms"] == "" for r in rows)  # the fake camera has no separate conversion
     assert meta["profile"] == "auto" and meta["surface"]["road_is_dark"] is False
     assert meta["record_dropped"] == session.publisher._offered - len(rows)
     events = meta["stop_events"]

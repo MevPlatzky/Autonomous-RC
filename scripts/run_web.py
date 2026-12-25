@@ -10,6 +10,8 @@ import signal
 import sys
 import threading
 
+import cv2
+
 # Allow running directly as `python scripts/run_web.py` from any folder.
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _SRC_DIR = _REPO_ROOT / "src"
@@ -31,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         default=None,
-        help="Config YAML (default: config.live_v1.yaml, else config.night.yaml, else config.tuned.yaml).",
+        help="Config YAML (default: config.live_v2.yaml, else live_v1, else config.night.yaml, else config.tuned.yaml).",
     )
     parser.add_argument("--runs-dir", type=Path, default=None, help="Recordings folder (default: runs/).")
     parser.add_argument(
@@ -55,6 +57,10 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
     config = args.config.resolve() if args.config is not None else None
     runs_dir = args.runs_dir.resolve() if args.runs_dir is not None else None
+    # The control thread shares the CPU and the GIL with video decoding, recording and streaming. Its
+    # pictures are too small for OpenCV worker threads, and it must get the GIL back quickly.
+    cv2.setNumThreads(1)
+    sys.setswitchinterval(0.0005)
     os.chdir(_REPO_ROOT)  # track images in sim_tracks.yaml are relative to the repo
     manager = SessionManager(config, runs_dir=runs_dir, dry_run=args.dry_run)
     try:

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 import threading
 import time
 
+import numpy as np
 import pytest
 
 from autonomous_rc.backends.physical import PhysicalCarBackend
@@ -35,7 +36,7 @@ def _make_backend(
     default_config: AppConfig,
     *,
     cap: FakeVideoCapture,
-    clock: FakeClock,
+    clock: Callable[[], float],
     command_timeout_s: float | None = None,
 ) -> tuple[PhysicalCarBackend, MockUdpTransport]:
     cfg = _fast_config(default_config)
@@ -76,7 +77,8 @@ def test_send_error_faults_and_neutral_resumes_when_the_link_returns(
     default_config: AppConfig, sender: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     cap = FakeVideoCapture(frames=[make_test_frame(1)], loop=True, read_delay_s=0.005)
-    backend, transport = _make_backend(default_config, cap=cap, clock=FakeClock())
+    quick = replace(default_config, safety=replace(default_config.safety, stall_hold_s=0.1, stall_fault_s=0.2))
+    backend, transport = _make_backend(quick, cap=cap, clock=time.monotonic)
     deliver = transport.send
 
     def broken(payload: bytes, address: tuple[str, int]) -> None:
@@ -102,17 +104,32 @@ def test_send_error_faults_and_neutral_resumes_when_the_link_returns(
     assert backend.link_ok is False  # closed: nothing can be delivered any more
 
 
+class StubGrabber:
+    """A camera that is always live, so only the command link decides."""
+
+    is_connected, last_error = True, None
+
+    def start(self) -> None: ...
+
+    def stop(self) -> None: ...
+
+    def frame_age_ms(self) -> float:
+        return 5.0
+
+    def is_live(self, window_s: float) -> bool:
+        return True
+
+
 def _manual_backend(default_config: AppConfig) -> tuple[PhysicalCarBackend, MockUdpTransport, FakeClock]:
     """Heartbeat slowed to a standstill, so the test alone decides which packet fails and when."""
     clock = FakeClock()
     slow = replace(default_config, safety=replace(default_config.safety, stop_burst_interval_s=0.0))
     slow = replace(slow, safety=replace(slow.safety, heartbeat_interval_s=60.0))
     transport = MockUdpTransport()
-    cap = FakeVideoCapture(frames=[make_test_frame(1)], loop=True, read_delay_s=0.005)
     backend = PhysicalCarBackend(
         slow,
         udp_client=UdpCommandClient(slow, transport=transport, sleep_fn=lambda _: None),
-        grabber=LatestFrameGrabber("fake", capture_factory=lambda _: cap, clock=clock, connect_timeout_s=2.0),
+        grabber=StubGrabber(),  # type: ignore[arg-type]
         battery_monitor=BatteryMonitor(slow.battery, clock=clock),
         clock=clock,
         sleep_fn=lambda _: None,
@@ -133,54 +150,147 @@ def test_isolated_send_failures_keep_driving_and_a_success_resets_the_counter(de
     backend, transport, _ = _manual_backend(default_config)
     deliver = transport.send
     try:
-        for failures in (1, 3, 3):  # 7 in total, but never 4 in a row
+        for failures in (1, 3, 8):  # the time without a sent packet counts, not the number of failures
             transport.send = _broken  # type: ignore[method-assign]
             for _ in range(failures):
                 backend.send_command(DRIVE)
-            assert backend.send_failures == failures and not backend.is_faulted
+            assert backend.send_failures == failures and backend.stall_cause is None
             transport.send = deliver  # type: ignore[method-assign]
             transport.clear()
             backend.send_command(DRIVE)
             assert transport.snapshot()[-1][0][10] == default_config.throttle.max_effective_byte
             assert backend.send_failures == 0 and backend.link_ok and not backend.is_faulted
-        assert backend.send_failures_total == 7
+        assert backend.send_failures_total == 12
     finally:
         backend.close()
 
 
-def test_fourth_send_failure_in_a_row_stops_the_car(default_config: AppConfig) -> None:
-    backend, transport, _ = _manual_backend(default_config)
+def test_failing_sends_hold_then_wait_then_resume(default_config: AppConfig) -> None:
+    backend, transport, clock = _manual_backend(default_config)
     deliver = transport.send
     try:
-        transport.send = _broken  # type: ignore[method-assign]
-        for _ in range(3):
-            backend.send_command(DRIVE)
-        assert not backend.is_faulted
         backend.send_command(DRIVE)
-        assert backend.is_faulted and backend.last_command == ControlCommand.stop()
+        transport.send = _broken  # type: ignore[method-assign]
+        clock.advance(0.29)
+        backend.send_command(DRIVE)
+        assert backend.stall_cause is None and backend.last_command == DRIVE  # still within the hold time
+        clock.advance(0.02)
+        assert backend.stall_cause == "link" and backend.last_command == ControlCommand.stop()
+        clock.advance(0.7)  # 1 s without a sent packet
+        backend._control_tick()
+        backend.send_command(DRIVE)
+        assert not backend.is_faulted and not backend.armed
 
         transport.send = deliver  # type: ignore[method-assign]
         transport.clear()
-        backend.send_command(DRIVE)  # a link that recovers must not resume the drive by itself
+        backend._control_tick()  # the first packet that gets through is neutral
+        assert transport.snapshot() and _only_neutral(transport)
+        backend.send_command(DRIVE)
+        assert backend.armed and not _only_neutral(transport)
+    finally:
+        backend.close()
+
+
+def test_link_silence_above_the_limit_is_a_latched_fault(default_config: AppConfig) -> None:
+    backend, transport, clock = _manual_backend(default_config)
+    deliver = transport.send
+    try:
+        transport.send = _broken  # type: ignore[method-assign]
+        backend.send_command(DRIVE)
+        clock.advance(3.4)
+        backend._control_tick()
+        assert not backend.is_faulted
+        clock.advance(0.2)
+        backend._control_tick()
+        assert backend.is_faulted and "network unreachable" in (backend.fault_reason or "")
+
+        transport.send = deliver  # type: ignore[method-assign]
+        transport.clear()
+        backend.send_command(DRIVE)  # a link that recovers now must not resume the drive by itself
         backend._control_tick()
         assert transport.snapshot() and _only_neutral(transport) and backend.is_faulted
     finally:
         backend.close()
 
 
-def test_send_silence_stops_the_car_before_the_fourth_failure(default_config: AppConfig) -> None:
-    backend, transport, clock = _manual_backend(default_config)
-    try:
-        backend.send_command(DRIVE)
-        transport.send = _broken  # type: ignore[method-assign]
-        clock.advance(0.2)
-        backend.send_command(DRIVE)
-        assert not backend.is_faulted
-        clock.advance(0.11)
-        backend.send_command(DRIVE)
-        assert backend.send_failures == 2 and backend.is_faulted
-    finally:
-        backend.close()
+class SilentCamera:
+    """25 fps camera on the real clock; while `silent` is set, reading blocks and then fails."""
+
+    def __init__(self) -> None:
+        self.silent = threading.Event()
+        self.capture = FakeVideoCapture(frame_fn=self._read)
+
+    def _read(self, idx: int) -> tuple[bool, np.ndarray | None]:
+        time.sleep(0.04)
+        while self.silent.is_set():
+            time.sleep(0.005)
+        return True, make_test_frame(idx)
+
+
+def _drive(backend: PhysicalCarBackend, seconds: float, until: Callable[[], bool] = lambda: False) -> None:
+    """A control loop that wants to drive with every new picture."""
+    last, deadline = -1, time.monotonic() + seconds
+    while time.monotonic() < deadline and not until():
+        packet = backend.wait_for_new_frame(last, timeout_s=0.02)
+        if packet is not None:
+            last = packet.frame_idx
+            backend.send_command(DRIVE)
+
+
+@pytest.fixture
+def silent_car(default_config: AppConfig) -> Iterator[tuple[PhysicalCarBackend, SilentCamera, list[tuple[float, int]]]]:
+    """Backend with the default limits, and a (time, throttle) log of everything it sends."""
+    camera, log = SilentCamera(), []
+    transport = MockUdpTransport()
+    transport.send = lambda payload, _: log.append((time.monotonic(), payload[10]))  # type: ignore[method-assign]
+    cfg = replace(default_config, safety=replace(default_config.safety, stop_burst_interval_s=0.0))
+    backend = PhysicalCarBackend(
+        cfg,
+        udp_client=UdpCommandClient(cfg, transport=transport),
+        grabber=LatestFrameGrabber("fake", capture_factory=lambda _: camera.capture),
+        command_timeout_s=cfg.safety.stall_hold_s,
+    )
+    backend.open()
+    yield backend, camera, log
+    camera.silent.clear()
+    backend.close()
+
+
+def test_one_second_without_video_stops_the_car_and_driving_resumes_by_itself(
+    silent_car: tuple[PhysicalCarBackend, SilentCamera, list[tuple[float, int]]],
+) -> None:
+    backend, camera, log = silent_car
+    _drive(backend, 0.3)
+    camera.silent.set()
+    time.sleep(0.05)  # a picture that was already on its way
+    last_picture = time.monotonic() - backend.frame_age_ms() / 1000.0
+    _drive(backend, 1.0)
+    assert backend.stall_cause == "video" and not backend.is_faulted
+    held = max(t for t, throttle in log if throttle > 128) - last_picture
+    assert 0.2 < held <= 0.31  # the last command is held, but never longer than the hold time
+    waiting = [throttle for t, throttle in log if t > last_picture + 0.35]
+    assert len(waiting) >= 8 and set(waiting) == {128}  # neutral is repeated
+
+    camera.silent.clear()
+    log.clear()
+    _drive(backend, 2.0, until=lambda: any(throttle > 128 for _, throttle in log))
+    assert log[-1][1] > 128 and backend.stall_cause is None
+
+
+def test_estop_while_waiting_is_immediate_and_nothing_resumes(
+    silent_car: tuple[PhysicalCarBackend, SilentCamera, list[tuple[float, int]]],
+) -> None:
+    backend, camera, log = silent_car
+    _drive(backend, 0.2)
+    camera.silent.set()
+    assert _wait(lambda: backend.stall_cause == "video")
+    started = time.monotonic()
+    backend.emergency_stop()
+    assert time.monotonic() - started < 0.1 and backend.is_estopped
+    camera.silent.clear()
+    log.clear()
+    _drive(backend, 0.5)
+    assert log and all(throttle == 128 for _, throttle in log) and backend.is_estopped
 
 
 def test_camera_freeze_after_a_dropped_packet_still_stops_the_car(default_config: AppConfig) -> None:
@@ -209,7 +319,7 @@ def test_camera_freeze_after_a_dropped_packet_still_stops_the_car(default_config
         backend.send_command(ControlCommand(wheel=50.0, speed=100.0))
         assert failed.wait(1.0) and _wait(lambda: backend.send_failures == 0)
         assert not backend.is_faulted
-        clock.advance(0.6)
+        clock.advance(3.6)
         assert _wait(lambda: backend.is_faulted) and "timeout" in (backend.fault_reason or "")
         transport.clear()
         assert _wait(lambda: len(transport.snapshot()) >= 3) and _only_neutral(transport)
@@ -275,8 +385,12 @@ def test_watchdog_triggers_stop_burst_on_frame_stall(default_config: AppConfig) 
         backend.send_command(ControlCommand(wheel=50.0, speed=100.0))
         transport.clear()
 
-        # Advance fake clock past 500 ms watchdog threshold without delivering new frames
-        clock.advance(0.6)
+        clock.advance(3.4)  # long, but the stream may still come back
+        assert _wait(lambda: backend.stall_cause == "video")
+        time.sleep(0.05)
+        assert not backend.is_faulted
+
+        clock.advance(0.2)  # now past stall_fault_s
         deadline = time.monotonic() + 1.0
         while not backend.is_faulted and time.monotonic() < deadline:
             time.sleep(0.01)

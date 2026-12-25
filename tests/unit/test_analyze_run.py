@@ -147,6 +147,57 @@ def test_slow_start_is_seen_in_the_onboard_video(ar: Any, monkeypatch: pytest.Mo
     assert run.fpv_motion_s == pytest.approx(30 * 0.04, abs=0.3)
 
 
+def yaw_response(wheel: np.ndarray, delay_rows: int, lag_s: float, dt: float = 0.04) -> np.ndarray:
+    """Yaw rate of a car that turns wider to the left, seen `delay_rows` after each command."""
+    out, state = [], 0.0
+    for i in range(len(wheel)):
+        offset = (wheel[max(0, i - delay_rows)] - 50.0) / 50.0
+        state += dt / (lag_s + dt) * (offset - state)
+        out.append(state * (0.5 if state < 0.0 else 0.9))
+    return np.array(out)
+
+
+def test_steering_delay_is_recovered_from_the_yaw_rate(ar: Any) -> None:
+    rng = np.random.default_rng(3)
+    wheel = np.repeat(rng.uniform(0.0, 100.0, 40), 10)
+    run = make_run(ar, wheel)
+    run.yaw_rate = yaw_response(wheel, 9, 0.12) + rng.normal(0.0, 0.1, len(wheel))
+    run.yaw_rate[::50] = 5.0  # wrong matches
+    fit = ar.steering_delay(run)
+    assert fit.delay_s + fit.lag_s == pytest.approx(0.48, abs=0.08)
+    assert fit.r2 > 0.6 and fit.low_s <= fit.delay_s + fit.lag_s <= fit.high_s
+
+
+def test_no_steering_delay_without_a_clear_answer(ar: Any) -> None:
+    rng = np.random.default_rng(3)
+    wheel = np.repeat(rng.uniform(0.0, 100.0, 40), 10)
+    yaw = yaw_response(wheel, 9, 0.12)
+    run = make_run(ar, wheel)
+    assert ar.steering_delay(run) is None  # no video
+    run.yaw_rate = yaw[::-1].copy()  # the picture does something else
+    assert ar.steering_delay(run) is None
+    run.yaw_rate = -yaw  # turns against the wheel
+    assert ar.steering_delay(run) is None
+    straight = make_run(ar, np.full(400, 50.0))
+    straight.yaw_rate = yaw
+    assert ar.steering_delay(straight) is None
+    short = make_run(ar, wheel[:80])
+    short.yaw_rate = yaw[:80]
+    assert ar.steering_delay(short) is None
+
+
+def test_yaw_rate_is_positive_when_the_nose_turns_right(ar: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / "original.mp4").touch()
+    run = make_run(ar, np.full(20, 50.0))
+    run.path = tmp_path
+    room = np.random.default_rng(1).integers(0, 255, (25, 60, 3), dtype=np.uint8).repeat(8, 0).repeat(8, 1)
+    # The scene slides 4 px to the left per frame.
+    monkeypatch.setattr(ar, "_read_small", lambda *_: ((i, room[:, 4 * i : 4 * i + 360].copy()) for i in range(20)))
+    ar.redetect(run, ar.load_config(ar.pick_config(run, None)[0]))
+    assert np.isnan(run.yaw_rate[0])
+    assert run.yaw_rate[1:] == pytest.approx(4 / 360 / 0.04, rel=0.1)
+
+
 def test_critical_moments_rank_the_lane_exit_first_and_ignore_stops(ar: Any) -> None:
     wheel = np.full(500, 50.0)
     wheel[40:50], wheel[55:75] = 0.0, 100.0  # thrown left, then right
@@ -219,6 +270,24 @@ def test_diagnostics_are_joined_by_frame_and_reported(ar: Any, tmp_path: Path, c
     assert "2.4 s PAUSED (lane_lost)" in out
     assert "lane LOST for 0.60 s from 1.20 s" in out
     assert snapshot(run_dir) == before
+
+
+def test_stages_and_waits_are_reported_when_recorded(ar: Any, tmp_path: Path, capsys: Any) -> None:
+    n = 20
+    run_dir = write_run(tmp_path / "r", [(i * 0.04, i, 50.0, 40.0) for i in range(n)])
+    rows = [DIAG_HEADER + ",grab_ms,convert_ms,queue_ms,perceive_ms,control_ms,send_ms"]
+    for i in range(n):
+        stages = ",,,,," if i == 0 else "30.0,2.0,1.0,8.0,0.1,0.4"  # empty when unknown
+        rows.append(f"{i},{i * 0.04},RUNNING,TRACKING,0.9,0.1,0,0,8.5,9,0,25,{stages}")
+    (run_dir / "diagnostics.csv").write_text("\n".join(rows), encoding="utf-8")
+    meta = {"stop_events": [], "stalls": [{"t": 0.4, "duration": 0.7, "cause": "video"}]}
+    (run_dir / "run_meta.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert ar.main([str(run_dir), "--no-sheet"]) == 0
+    out = capsys.readouterr().out
+    assert "grab 30.0/30.0, convert 2.0/2.0, queue 1.0/1.0, perceive 8.0/8.0, control 0.1/0.1, send 0.4/0.4 ms" in out
+    assert "Arrival -> command: p50 12 / p95 12 / max 12 ms" in out
+    assert "Waited out   : 0.40 s (0.70 s, video)" in out
+    assert "Steer delay  : unknown (no video)" in out
 
 
 def test_no_stops_is_not_reported_as_unknown(ar: Any, tmp_path: Path, capsys: Any) -> None:
