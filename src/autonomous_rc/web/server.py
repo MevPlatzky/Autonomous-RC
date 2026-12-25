@@ -43,11 +43,17 @@ EVENT_INTERVAL_S = 0.05
 def lan_addresses() -> list[str]:
     """IPv4 addresses a phone on the same network could use."""
     found: list[str] = []
+    try:  # the adapter with the default route comes first; connect() on UDP sends no packet
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("192.0.2.1", 9))
+            found.append(probe.getsockname()[0])
+    except OSError:
+        pass
     try:
         found += [str(i[4][0]) for i in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET)]
     except OSError:
         pass
-    return [a for a in dict.fromkeys(found) if not a.startswith(("127.", "169.254."))]
+    return [a for a in dict.fromkeys(found) if not a.startswith(("127.", "169.254.", "0."))]
 
 
 def host_allowed(host: str) -> bool:

@@ -48,7 +48,7 @@
       </fieldset>
       <fieldset class="cap">
         <legend>מהירות מרבית בהתחלה</legend>
-        <div class="caprow"><input type="range" id="cap" min="10" max="100" step="5" value="100" aria-label="מהירות מרבית"><output id="capOut" class="num">100%</output></div>
+        <div class="caprow"><input type="range" id="cap" dir="ltr" min="10" max="100" step="5" value="100" aria-label="מהירות מרבית"><output id="capOut" class="num">100%</output></div>
         <p class="hint" id="capHint"></p>
       </fieldset>
       <label class="check"><input type="checkbox" id="autoStop" checked><span>לעצור לבד אחרי 60 שניות</span></label>
@@ -98,7 +98,7 @@
   </section>
 
   <section class="steer" aria-label="היגוי">
-    <svg id="car" viewBox="-100 -112 200 172" aria-hidden="true">
+    <svg id="car" viewBox="-68 -112 136 172" aria-hidden="true">
       <path id="arcL" class="arc edge"/><path id="arcR" class="arc edge"/><path id="arcC" class="arc mid"/>
       <g class="axles"><rect x="-27" y="29" width="54" height="4"/><rect x="-27" y="-23" width="54" height="4"/></g>
       <rect class="tyre" x="-32" y="19" width="11" height="24" rx="3"/><rect class="tyre" x="21" y="19" width="11" height="24" rx="3"/>

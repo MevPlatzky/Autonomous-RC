@@ -177,7 +177,8 @@ def test_estop_works_from_any_state_and_needs_rearm_then_start(serve: Callable[.
         car.transport.clear()
         api.wait(lambda s: s["state"] == "ESTOP")
         status, body = api.action("start")
-        assert (status, body["error"]) == (409, "rearm_first")
+        assert status == 409 and body["error"] in ("estop", "rearm_first")  # before / after the loop confirms
+        api.wait(lambda s: s["reason"] == "estop")
         time.sleep(0.3)
         assert set(car.packets()) == {NEUTRAL}
         assert api.action("rearm")[0] == 200

@@ -122,6 +122,19 @@ python scripts/run_video_pipeline.py --image reference/images/1.jpeg --profile p
 ```
 Add `--show` for a live preview window or `--no-record` to print throughput/detection stats only.
 
+### 6. Web Cockpit (PC and Phone)
+```powershell
+python scripts/run_web.py             # simulator and real car
+python scripts/run_web.py --dry-run   # real camera, but no drive command is ever sent
+```
+Open the printed `PC` address, or the `Phone` address from a phone on the same Wi-Fi (allow Python through the Windows firewall if asked). No internet or extra packages are needed.
+- **Config:** `config.night.yaml` if it exists, otherwise `config.tuned.yaml`; override with `--config`.
+- **Keys:** `SPACE` start/pause, `X` ESTOP, `+`/`-` speed cap. Leaving the cockpit stops the car.
+- **Safety:** the session always opens PAUSED. A real car also pauses when the controlling browser is silent for 2 seconds or the lane is lost.
+- **Laps** come from simulator ground truth (display only). The real car has no lap sensor, so laps are marked with the `LAP` button.
+- **Speed %** is the command sent to the car, not a measured speed.
+- Recorded races are saved under `runs/` and appear in the gallery (`--runs-dir` selects another folder).
+
 ## Key Documentation
 - Baseline Software Requirements Specification: [docs/SRS.md](docs/SRS.md)
 - Phase 1 Spec Kit Artifacts: [specs/001-foundation-smoke-test/](specs/001-foundation-smoke-test/)

@@ -261,7 +261,7 @@ function render(s) {
   text("lapNow", race.elapsed ? `הקפה ${race.lap_elapsed.toFixed(1)}` : "");
   text("lapLast", race.lap_times.length ? `אחרונה ${race.lap_times.at(-1).toFixed(1)}` : "");
   $("lapBtn").hidden = !real; $("lapBtn").disabled = !isRunning;
-  $("newRace").disabled = isRunning || s.state !== "PAUSED" || s.phase !== "open" || !race.elapsed;
+  $("newRace").hidden = isRunning || s.state !== "PAUSED" || s.phase !== "open" || !race.elapsed;
 
   $("startBtn").firstElementChild.textContent = isRunning ? "PAUSE" : "START";
   $("startBtn").disabled = !(s.phase === "open" && (isRunning || s.state === "PAUSED"));
@@ -390,7 +390,7 @@ async function showRuns() {
     $("runList").replaceChildren(...runs.map(r => {
       const img = el("img", { alt: "", loading: "lazy", src: `/api/runs/${encodeURIComponent(r.name)}/thumb` });
       img.addEventListener("error", () => { img.removeAttribute("src"); }, { once: true });
-      const facts = [r.kind === "sim" ? KIND.sim : null, r.duration_s ? `${mmss(r.duration_s)} דקות` : null,
+      const facts = [r.kind === "sim" ? KIND.sim : null, r.duration_s ? (r.duration_s < 60 ? `${Math.max(1, Math.round(r.duration_s))} שניות` : `${mmss(r.duration_s)} דקות`) : null,
         r.laps !== null ? (r.laps === 1 ? "הקפה אחת" : `${r.laps} הקפות`) : null].filter(Boolean).join(", ");
       return el("li", {}, el("a", { href: `#run/${encodeURIComponent(r.name)}` }, img, el("h3", { textContent: runTitle(r) }),
         el("p", { textContent: runDate(r) }), el("p", { textContent: facts })));
