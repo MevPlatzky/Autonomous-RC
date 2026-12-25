@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from enum import Enum
+import logging
 import threading
 import time
 
@@ -18,6 +19,10 @@ from autonomous_rc.core.types import (
 from autonomous_rc.hardware.battery import BatteryMonitor
 from autonomous_rc.hardware.protocol import RawDriveCommand, UdpCommandClient
 from autonomous_rc.hardware.rtsp_reader import LatestFrameGrabber
+
+
+LOG = logging.getLogger(__name__)
+SEND_ERROR_LOG_INTERVAL_S = 2.0
 
 
 class _BackendState(str, Enum):
@@ -77,7 +82,13 @@ class PhysicalCarBackend(CarBackend):
             else BatteryMonitor(config.battery, clock=clock)
         )
 
-        self._lock = threading.Lock()
+        self._lock = threading.Lock()  # state fields
+        # Held around "check state + transmit", so no motion packet can follow a stop packet.
+        # Lock order: _send_lock, then _lock.
+        self._send_lock = threading.Lock()
+        self._link_ok = True
+        self._released = False
+        self._last_error_log = float("-inf")
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -100,6 +111,15 @@ class PhysicalCarBackend(CarBackend):
     def fault_reason(self) -> str | None:
         with self._lock:
             return self._fault_reason
+
+    @property
+    def link_ok(self) -> bool:
+        """False if the newest packet could not be handed to the network (or the link is closed).
+
+        True is not proof of arrival: UDP gives no acknowledgement.
+        """
+        with self._lock:
+            return self._link_ok and not self._released
 
     @property
     def last_command(self) -> ControlCommand:
@@ -138,19 +158,21 @@ class PhysicalCarBackend(CarBackend):
     def _control_loop(self) -> None:
         interval = self._config.safety.heartbeat_interval_s
         while not self._stop_event.is_set():
-            self._control_tick()
+            try:
+                self._control_tick()
+            except Exception as exc:  # this thread is the watchdog: it must outlive any error
+                LOG.exception("heartbeat tick failed")
+                self._enter_fault(f"heartbeat error: {exc}")
             self._stop_event.wait(timeout=interval)
 
     def _control_tick(self) -> None:
         with self._lock:
             state = self._state
-            desired_raw = self._desired_raw
-            stale = (
-                self._command_timeout_s is not None
-                and self._clock() - self._command_time > self._command_timeout_s
-            )
 
-        if state in {_BackendState.CLOSED, _BackendState.FAULTED_STOPPED}:
+        if state == _BackendState.CLOSED:
+            return
+        if state == _BackendState.FAULTED_STOPPED:
+            self._send_neutral()  # the burst may have been lost: repeat until close()
             return
 
         # Watchdog: check stream connectivity and frame freshness (>500 ms default).
@@ -166,25 +188,62 @@ class PhysicalCarBackend(CarBackend):
             )
             return
 
-        if state == _BackendState.ESTOPPED:
-            neutral = self._udp.neutral_raw
-            self._udp.send_raw(neutral.steering, neutral.throttle)
-        elif state == _BackendState.OPEN_ARMED:
-            if stale:
-                desired_raw = self._udp.neutral_raw
-            self._udp.send_raw(desired_raw.steering, desired_raw.throttle)
+        with self._send_lock:
+            with self._lock:
+                if self._state == _BackendState.CLOSED:
+                    return
+                raw = self._desired_raw
+                stale = (
+                    self._command_timeout_s is not None
+                    and self._clock() - self._command_time > self._command_timeout_s
+                )
+                if stale or self._state != _BackendState.OPEN_ARMED:
+                    raw = self._udp.neutral_raw
+            self._transmit(raw)
 
-    def _trigger_fault(self, reason: str) -> None:
-        neutral = self._udp.neutral_raw
+    def _transmit(self, raw: RawDriveCommand) -> bool:
+        """Send one packet with _send_lock held. A network error becomes a FAULT, never an exception."""
+        try:
+            self._udp.send_raw(raw.steering, raw.throttle)
+        except OSError as exc:
+            with self._lock:
+                self._link_ok = False
+            now = time.monotonic()
+            if now - self._last_error_log >= SEND_ERROR_LOG_INTERVAL_S:
+                self._last_error_log = now
+                LOG.warning("command packet was not sent: %s", exc)
+            self._enter_fault(f"command link failed: {exc}")
+            return False
+        with self._lock:
+            self._link_ok = True
+        return True
+
+    def _send_neutral(self) -> bool:
+        with self._send_lock:
+            return self._transmit(self._udp.neutral_raw)
+
+    def _stop_burst(self) -> None:
+        """Repeated neutral packets; one failed packet does not cancel the rest."""
+        safety = self._config.safety
+        for idx in range(safety.stop_burst_count):
+            self._send_neutral()
+            if idx < safety.stop_burst_count - 1 and safety.stop_burst_interval_s > 0:
+                self._sleep_fn(safety.stop_burst_interval_s)
+
+    def _enter_fault(self, reason: str) -> bool:
+        """Latch FAULTED_STOPPED. The heartbeat then repeats neutral until close()."""
         with self._lock:
             if self._state in {_BackendState.CLOSED, _BackendState.FAULTED_STOPPED}:
-                return
+                return False
             self._state = _BackendState.FAULTED_STOPPED
             self._fault_reason = reason
             self._desired_command = ControlCommand.stop()
-            self._desired_raw = neutral
-        # Dispatch stop burst outside lock to avoid blocking callers.
-        self._udp.send_stop_burst()
+            self._desired_raw = self._udp.neutral_raw
+            return True
+
+    def _trigger_fault(self, reason: str) -> None:
+        if self._enter_fault(reason):
+            self._stop_burst()
 
     def read_frame(self) -> FramePacket | None:
         """Return the single freshest FramePacket from LatestFrameGrabber."""
@@ -201,44 +260,48 @@ class PhysicalCarBackend(CarBackend):
         return self._grabber.frame_age_ms()
 
     def send_command(self, command: ControlCommand) -> None:
-        """Clamp and transmit a canonical ControlCommand if OPEN_ARMED."""
+        """Clamp and transmit a canonical ControlCommand if OPEN_ARMED.
+
+        A send failure does not raise: it latches a fault (see is_faulted / fault_reason).
+        """
         safe = command.clamped()
-        with self._lock:
-            if self._state != _BackendState.OPEN_ARMED:
-                return
-            raw = RawDriveCommand(
-                steering=self._udp.map_steering(safe.wheel),
-                throttle=self._udp.map_throttle(safe.speed),
-            )
-            self._desired_command = safe
-            self._desired_raw = raw
-            self._command_time = self._clock()
-        self._udp.send_raw(raw.steering, raw.throttle)
+        raw = RawDriveCommand(
+            steering=self._udp.map_steering(safe.wheel),
+            throttle=self._udp.map_throttle(safe.speed),
+        )
+        self._send_if_armed(safe, raw)
+
+    def _send_if_armed(self, command: ControlCommand, raw: RawDriveCommand) -> None:
+        with self._send_lock:
+            with self._lock:
+                if self._state != _BackendState.OPEN_ARMED:
+                    return
+                self._desired_command = command
+                self._desired_raw = raw
+                self._command_time = self._clock()
+            self._transmit(raw)
 
     def send_reverse_smoke_test(self, wheel: float = 50.0) -> None:
         """Manual smoke-test reverse command; ignored when faulted, estopped, or closed."""
         safe_wheel = ControlCommand(wheel=wheel, speed=0.0).clamped().wheel
-        with self._lock:
-            if self._state != _BackendState.OPEN_ARMED:
-                return
-            raw = RawDriveCommand(
-                steering=self._udp.map_steering(safe_wheel),
-                throttle=self._udp.map_reverse_smoke_test(),
-            )
-            self._desired_command = ControlCommand(wheel=safe_wheel, speed=0.0)
-            self._desired_raw = raw
-            self._command_time = self._clock()
-        self._udp.send_raw(raw.steering, raw.throttle)
+        raw = RawDriveCommand(
+            steering=self._udp.map_steering(safe_wheel),
+            throttle=self._udp.map_reverse_smoke_test(),
+        )
+        self._send_if_armed(ControlCommand(wheel=safe_wheel, speed=0.0), raw)
 
     def emergency_stop(self) -> None:
-        """Immediately halt the car with repeated neutral-stop packets."""
+        """Immediately halt the car with repeated neutral-stop packets.
+
+        Never raises on a network error; link_ok tells whether the last packet left this computer.
+        """
         neutral = self._udp.neutral_raw
         with self._lock:
             if self._state != _BackendState.CLOSED:
                 self._state = _BackendState.ESTOPPED
             self._desired_command = ControlCommand.stop()
             self._desired_raw = neutral
-        self._udp.send_stop_burst()
+        self._stop_burst()
 
     def clear_emergency_stop(self) -> bool:
         """Re-arm from ESTOPPED to OPEN_ARMED only if the video stream is healthy."""
@@ -277,9 +340,11 @@ class PhysicalCarBackend(CarBackend):
 
         if not already_closed:
             try:
-                self._udp.send_stop_burst()
+                self._stop_burst()
             except Exception:
-                pass
+                LOG.exception("stop burst on close failed")
+        with self._lock:
+            self._released = True  # from here on nothing can reach the car
 
         try:
             self._battery.pause()

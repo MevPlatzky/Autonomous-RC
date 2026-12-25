@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 import threading
 import time
@@ -57,6 +58,70 @@ def _make_backend(
         command_timeout_s=command_timeout_s,
     )
     return backend, transport
+
+
+def _only_neutral(transport: MockUdpTransport) -> bool:
+    return all((pkt[9], pkt[10]) == (113, 128) for pkt, _ in transport.snapshot())
+
+
+def _wait(predicate: Callable[[], bool], timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.005)
+    return predicate()
+
+
+@pytest.mark.parametrize("sender", ["heartbeat", "send_command"])
+def test_send_error_faults_and_neutral_resumes_when_the_link_returns(
+    default_config: AppConfig, sender: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    cap = FakeVideoCapture(frames=[make_test_frame(1)], loop=True, read_delay_s=0.005)
+    backend, transport = _make_backend(default_config, cap=cap, clock=FakeClock())
+    deliver = transport.send
+
+    def broken(payload: bytes, address: tuple[str, int]) -> None:
+        raise OSError(10051, "network unreachable")
+
+    with backend:
+        backend.send_command(ControlCommand(wheel=80.0, speed=100.0))
+        transport.send = broken  # type: ignore[method-assign]
+        if sender == "send_command":
+            backend.send_command(ControlCommand(wheel=80.0, speed=100.0))  # must not raise
+        assert _wait(lambda: backend.is_faulted)
+        assert "network unreachable" in (backend.fault_reason or "")
+        time.sleep(0.15)
+        assert backend.link_ok is False
+        assert sum("not sent" in r.message for r in caplog.records) == 1  # rate limited
+        backend.emergency_stop()  # must not raise either
+        assert backend.link_ok is False
+
+        transport.clear()
+        transport.send = deliver  # type: ignore[method-assign]
+        assert _wait(lambda: len(transport.snapshot()) >= 3)  # the heartbeat thread is still alive
+        assert backend.is_faulted and backend.link_ok and _only_neutral(transport)
+    assert backend.link_ok is False  # closed: nothing can be delivered any more
+
+
+def test_camera_freeze_after_a_dropped_packet_still_stops_the_car(default_config: AppConfig) -> None:
+    """One failed heartbeat used to kill the watchdog thread and leave the last throttle active."""
+    clock = FakeClock()
+    cap = FakeVideoCapture(frames=[make_test_frame(1)], loop=True, read_delay_s=0.005)
+    backend, transport = _make_backend(default_config, cap=cap, clock=clock)
+    deliver, failed = transport.send, threading.Event()
+
+    def flaky(payload: bytes, address: tuple[str, int]) -> None:
+        if threading.current_thread().name == "PhysicalCarControlLoop" and not failed.is_set():
+            failed.set()
+            raise OSError("one bad packet")
+        deliver(payload, address)
+
+    with backend:
+        transport.send = flaky  # type: ignore[method-assign]
+        backend.send_command(ControlCommand(wheel=50.0, speed=100.0))
+        assert failed.wait(1.0) and _wait(lambda: backend.is_faulted)
+        clock.advance(0.6)
+        transport.clear()
+        assert _wait(lambda: len(transport.snapshot()) >= 3) and _only_neutral(transport)
 
 
 def test_heartbeat_keeps_resending_active_command(default_config: AppConfig) -> None:
@@ -134,7 +199,12 @@ def test_watchdog_triggers_stop_burst_on_frame_stall(default_config: AppConfig) 
         transport.clear()
         backend.send_command(ControlCommand(wheel=80.0, speed=100.0))
         backend.send_reverse_smoke_test(wheel=20.0)
-        assert transport.snapshot() == []
+        assert _only_neutral(transport)
+
+        # The burst may be lost, so neutral is repeated for as long as the fault lasts
+        transport.clear()
+        time.sleep(0.12)
+        assert len(transport.snapshot()) >= 3 and _only_neutral(transport)
     finally:
         stall_event.set()
         backend.close()
@@ -159,7 +229,8 @@ def test_emergency_stop_rearm_reverse_and_battery_reset(default_config: AppConfi
         # Cannot move while ESTOPPED
         transport.clear()
         backend.send_command(ControlCommand(wheel=50.0, speed=80.0))
-        assert transport.snapshot() == []
+        time.sleep(0.05)
+        assert _only_neutral(transport)
 
         assert backend.clear_emergency_stop() is True
         assert backend.is_estopped is False
