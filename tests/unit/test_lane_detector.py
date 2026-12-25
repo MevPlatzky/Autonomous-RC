@@ -590,6 +590,27 @@ def test_moving_a_trusted_car_to_another_track_is_noticed(default_config: AppCon
     assert _auto_run(detector, make_dark_mat_frame(), 10, 90)[-1] == "auto:dark"
 
 
+@pytest.mark.parametrize("phase", range(5))
+def test_trusted_surface_flips_in_the_same_time_although_few_frames_are_scored(phase: int) -> None:
+    from autonomous_rc.perception.lane_detector import _SURFACE_FLIP_FRAMES_TRUSTED, _SurfaceClassifier
+
+    surface, scored = _SurfaceClassifier(), 0
+
+    def feed(score: float) -> bool:
+        nonlocal scored
+        due = surface.due(tracked=True)
+        scored += due
+        return surface.update(score if due else None, tracked=True)
+
+    for _ in range(11 + phase):
+        feed(1.0)
+    assert surface.trusted
+    scored = 0
+    frames = next(n for n in range(1, 400) if feed(-1.0))
+    assert _SURFACE_FLIP_FRAMES_TRUSTED - 5 < frames <= _SURFACE_FLIP_FRAMES_TRUSTED
+    assert scored == 10
+
+
 def test_gaps_between_dashes_do_not_keep_a_wrong_surface_alive() -> None:
     """On the opposite surface the gaps look like dashes; following them must not hold the old decision."""
 
