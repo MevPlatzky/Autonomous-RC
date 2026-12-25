@@ -610,8 +610,8 @@ class LaneDetector:
 
     def _dash_chain_heading(
         self, rail_labels: np.ndarray, start: tuple[float, float] | None, roi_w: int, roi_h: int
-    ) -> float | None:
-        """Signed bearing (+/-1 = 45 deg) of the lane one preview length along the dash sequence.
+    ) -> tuple[float, float] | None:
+        """Signed bearings (+/-1 = 45 deg) of the lane at the preview and at the wide-entry length.
 
         Row bands cannot follow a sharp turn: there the next dashes lie almost horizontally and
         beside the nearest one, not above it. Linking dash to dash on the ground plane can.
@@ -638,7 +638,8 @@ class LaneDetector:
         current = first
         # The wider left turning circle needs the same turn to be seen from farther out.
         left_reach = self._cfg.dash_chain_z + self._cfg.turn_in_left_extra_z
-        while length < left_reach:
+        far_reach = max(left_reach, self._cfg.wide_entry_z if self._cfg.wide_entry_bias > 0.0 else 0.0)
+        while length < far_reach:
             step = ground - ground[current]
             dist = np.maximum(np.hypot(step[:, 0], step[:, 1]), 1e-6)
             align = (step @ direction) / dist
@@ -656,11 +657,12 @@ class LaneDetector:
             return None
         nodes = np.array(path)
         along = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(nodes, axis=0).T))])
-        reach = np.minimum([self._cfg.dash_chain_z, left_reach], along[-1])
+        reach = np.minimum([self._cfg.dash_chain_z, left_reach, far_reach], along[-1])
         x, z = np.interp(reach, along, nodes[:, 0]), np.interp(reach, along, nodes[:, 1])
         bearing = np.arctan2(x, np.maximum(z, 1e-3)) / (0.25 * math.pi)
         side = 1 if bearing[1] < min(float(bearing[0]), 0.0) else 0
-        return float(np.clip(bearing[side], -1.0, 1.0))
+        near, far = np.clip([bearing[side], bearing[2]], -1.0, 1.0)
+        return float(near), float(far)
 
     @staticmethod
     def _crosses_rail(rail_labels: np.ndarray, x0: float, y0: float, x1: float, y1: float) -> bool:
@@ -932,7 +934,9 @@ class LaneDetector:
         if self._cfg.dash_chain_z > 0.0:
             near = (matched_xs[0], matched_ys[0]) if matched_ys and not used_border_fallback else None
             chained = self._dash_chain_heading(rail_labels, near, roi_w, roi_h)
-            heading = heading if chained is None else chained
+            if chained is not None:
+                heading, far_heading = chained
+                turn_in -= self._cfg.wide_entry_bias * float(np.clip(far_heading - heading, -1.0, 1.0))
         self._smoothed_heading += _HEADING_ALPHA * (heading - self._smoothed_heading)
         self._smoothed_bias += _BIAS_ALPHA * (edge_bias - self._smoothed_bias)
         self._smoothed_turn_in += _TURN_IN_ALPHA * (turn_in - self._smoothed_turn_in)

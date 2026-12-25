@@ -1,8 +1,9 @@
-# Night profile: config.tuned.yaml plus faster speed planning, full left lock and turn hold.
-# Tuned in simulation only (all 4 real boards, cw + ccw, latency 2 and 3) at the measured ceiling
-# throttle 155 = 0.308 m/s. Car calibration (neutral 113/128, steering stops, wheelbase) is unchanged.
-# Not yet driven on the real car: start with --max-speed-cap 50 and raise it from there.
-# Known limit: pink_70x100 ccw still leaves the lane (hairpin at the limit of the left turning circle).
+# Night profile: config.tuned.yaml plus dash-chain preview, wide entry, full left lock, faster speed
+# planning and the lost-lane turn hold. Tuned in simulation only (4 real boards, cw + ccw, latency 2
+# and 3) at the measured ceiling throttle 155 = 0.308 m/s. Car calibration is unchanged.
+# Not yet driven on the real car. A speed cap below 100% also caps the straights.
+# Known limit: pink_70x100 ccw has a hairpin at the limit of the left turning circle; the car leaves
+# the lane there and may end stopped (LOST). Faster but dirtier variant: config.night_fast.yaml.
 car:
   ip: 172.16.11.1
   control_port: 23458
@@ -80,7 +81,7 @@ perception:
   horizon_ratio: 0.47
   focal_ratio: 0.383
   edge_margin_ratio: 0.752
-  edge_bias_max: 0.157
+  edge_bias_max: 0.213
   default_profile: white_board_black_dash
   profiles:
     dark_mat_white_dash:
@@ -168,13 +169,15 @@ perception:
       road_color_bgr: null
       road_color_tolerance: 45.0
       max_chroma_residual: 50.0
-  dash_chain_z: 2.81
-  turn_in_bias: 0.134
+  dash_chain_z: 2.73
+  turn_in_bias: 0.174
   turn_in_start_z: 3.328
-  turn_in_left_extra_z: 1.0
+  turn_in_left_extra_z: 0.165
   turn_in_full_z: 2.828
+  wide_entry_bias: 0.237
+  wide_entry_z: 4.88
 control:
-  kp: 153.196
+  kp: 143.327
   ki: 0.0
   kd: 3.142
   integral_limit: 15.0
@@ -184,7 +187,7 @@ control:
   nominal_dt_s: 0.04
   lost_integral_decay: 0.5
   max_wheel_step: 40.412
-  min_speed: 75.75
+  min_speed: 40.0
   max_speed: 100.0
   lost_lane_speed: 15.0
   curvature_speed_weight: 1.328
@@ -195,8 +198,8 @@ control:
   lost_hold_decay: 0.8
   lost_hold_speed: 40.0
   speed_deadband: 0.106
-  left_steer_gain: 2.15
-  preview_steer_gain: 59.453
+  left_steer_gain: 1.746
+  preview_steer_gain: 37.806
   lane_bias: 0.013
 overlay:
   centerline_color_bgr:

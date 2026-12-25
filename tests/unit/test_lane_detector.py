@@ -345,7 +345,7 @@ def test_dash_chain_never_links_across_a_solid_border(default_config: AppConfig)
     detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
     rails = np.zeros((151, 360), dtype=np.int32)
     detector._dash_centroids = np.array([[180.0, 130.0], [180.0, 70.0], [230.0, 45.0]])
-    assert detector._dash_chain_heading(rails, (180.0, 130.0), 360, 151) > 0.1
+    assert detector._dash_chain_heading(rails, (180.0, 130.0), 360, 151)[0] > 0.1
     rails[100, :] = 1
     assert detector._dash_chain_heading(rails, (180.0, 130.0), 360, 151) is None
 
@@ -360,6 +360,28 @@ def test_left_turns_are_previewed_farther_than_right_turns(default_config: AppCo
             cfg = replace(default_config.perception, dash_chain_z=2.0, turn_in_left_extra_z=extra)
             detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
             detector._dash_centroids = dashes
-            out.append(side * detector._dash_chain_heading(rails, (180.0, 130.0), 360, 151))
+            out.append(side * detector._dash_chain_heading(rails, (180.0, 130.0), 360, 151)[0])
         assert out[0] > 0.0
         assert out[1] == out[0] if side > 0 else out[1] > out[0] + 0.05
+
+
+def test_wide_entry_moves_outward_only_while_the_turn_is_still_far(default_config: AppConfig) -> None:
+    base = replace(default_config.perception, dash_chain_z=1.5, wide_entry_z=4.0)
+    for flip, side in ((False, 1.0), (True, -1.0)):  # the frame shows a right turn
+        frame = _hairpin_frame()
+        frame = frame[:, ::-1].copy() if flip else frame
+        bias = []
+        for weight in (0.0, 0.3):
+            detector = LaneDetector(replace(base, wide_entry_bias=weight), profile_name="pink_board_black_dash")
+            for i in range(12):
+                est = detector.detect(FramePacket(i * 0.04, i, frame))
+            bias.append(side * est.edge_bias)
+        assert bias[1] < bias[0] - 0.05  # away from the turn side
+        # Once the near preview sees the same bend, both bearings agree and nothing is shifted.
+        near = replace(base, dash_chain_z=4.0, wide_entry_bias=0.3)
+        for cfg in (near, replace(near, wide_entry_bias=0.0)):
+            detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
+            for i in range(12):
+                est = detector.detect(FramePacket(i * 0.04, i, frame))
+            bias.append(side * est.edge_bias)
+        assert abs(bias[2] - bias[3]) < 1e-6
