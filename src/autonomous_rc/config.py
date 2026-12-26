@@ -253,6 +253,39 @@ class SimulationConfig:
 
 
 @dataclass(frozen=True)
+class MappingConfig:
+    """Track map learned while driving, and the racing line used from the second lap on."""
+
+    enabled: bool = False
+    # Car model used when the control section holds no measured car (control.delay_comp = 0).
+    use_measured_car: bool = True
+    speed_mps: float = 0.308  # at full throttle (byte 155)
+    wheelbase_m: float = 0.040
+    left_max_steer_deg: float = 13.7  # turning radius about 16.4 cm
+    right_max_steer_deg: float = 22.0  # about 9.9 cm
+    # Camera geometry for measuring on the ground. 0 = the values the detector and the simulator use.
+    # On a real car take the horizon from a straight: it is the row where both borders would meet.
+    horizon_ratio: float = 0.0
+    focal_ratio: float = 0.0
+    camera_height_m: float = 0.0
+    # Virtual road.
+    car_width_m: float = 0.045
+    safety_margin_m: float = 0.010
+    bin_m: float = 0.015
+    max_range_m: float = 0.20  # border points farther ahead than this are too inaccurate
+    min_lap_m: float = 1.2
+    # Racing plan.
+    max_throttle: float = 75.0  # percent
+    max_speed_mps: float = 0.22
+    lateral_accel_mps2: float = 0.17  # curve speed = sqrt(this / curvature)
+    brake_mps2: float = 0.12
+    accel_mps2: float = 0.25
+    track_reach_m: float = 0.13  # distance in which the car returns to the racing line
+    # How far (wheel percent) the plan may move the wheel away from the camera-only command.
+    wheel_authority: float = 40.0
+
+
+@dataclass(frozen=True)
 class AppConfig:
     car: CarConfig
     protocol: ProtocolConfig
@@ -267,6 +300,7 @@ class AppConfig:
     overlay: OverlayConfig
     recorder: RecorderConfig
     simulation: SimulationConfig = SimulationConfig()
+    mapping: MappingConfig = MappingConfig()
 
 
 def _require_section(data: dict[str, Any], name: str) -> dict[str, Any]:
@@ -1164,6 +1198,42 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
     )
 
 
+def _parse_mapping(raw: dict[str, Any]) -> MappingConfig:
+    if "mapping" not in raw:
+        return MappingConfig()
+    sec = _require_section(raw, "mapping")
+    values: dict[str, Any] = {
+        key: _optional_bool(sec, key, "mapping", getattr(MappingConfig, key))
+        for key in ("enabled", "use_measured_car")
+    }
+    for key, low, high in (
+        ("speed_mps", 0.01, 3.0),
+        ("wheelbase_m", 0.01, 0.5),
+        ("left_max_steer_deg", 1.0, 60.0),
+        ("right_max_steer_deg", 1.0, 60.0),
+        ("horizon_ratio", 0.0, 0.9),
+        ("focal_ratio", 0.0, 2.0),
+        ("camera_height_m", 0.0, 0.5),
+        ("car_width_m", 0.0, 0.3),
+        ("safety_margin_m", 0.0, 0.1),
+        ("bin_m", 0.005, 0.05),
+        ("max_range_m", 0.08, 0.5),
+        ("min_lap_m", 0.5, 50.0),
+        ("max_throttle", 1.0, 100.0),
+        ("max_speed_mps", 0.02, 3.0),
+        ("lateral_accel_mps2", 0.01, 10.0),
+        ("brake_mps2", 0.01, 10.0),
+        ("accel_mps2", 0.01, 10.0),
+        ("track_reach_m", 0.03, 1.0),
+        ("wheel_authority", 0.0, 100.0),
+    ):
+        value = _optional_float(sec, key, "mapping", getattr(MappingConfig, key))
+        if not (low <= value <= high):
+            raise ValueError(f"'mapping.{key}' must be in range [{low:g}, {high:g}]")
+        values[key] = value
+    return MappingConfig(**values)
+
+
 def load_config(path: str | Path = "config.yaml") -> AppConfig:
     """Load and strictly validate AppConfig from a YAML file."""
     cfg_path = Path(path)
@@ -1190,4 +1260,5 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         overlay=_parse_overlay(raw),
         recorder=_parse_recorder(raw),
         simulation=_parse_simulation(raw),
+        mapping=_parse_mapping(raw),
     )

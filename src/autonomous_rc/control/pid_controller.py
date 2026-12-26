@@ -6,13 +6,14 @@ from collections import deque
 from dataclasses import dataclass
 import math
 from statistics import median
+from typing import Protocol
 
 from autonomous_rc.config import ControlConfig
+from autonomous_rc.control.car_model import CarModel, CarParams
 from autonomous_rc.core.types import ControlCommand
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 
 _TURN_MEMORY_FRAMES = 5  # tracked frames whose median wheel defines "the turn we were in"
-_PLANT_SPEED_TAU_S = 0.32  # measured speed response of the real car
 _ERROR_PER_RAD = 0.766  # lateral_error per radian of yaw near the image centre (focal_ratio / 0.5)
 _LOST_STOP_RAMP_S = 0.3  # after the hold window the car rolls to a stop within this time
 
@@ -26,6 +27,17 @@ class SteeringControllerState:
     prev_derivative: float = 0.0
     last_timestamp: float | None = None
     last_wheel: float = 50.0
+
+
+class SteeringHint(Protocol):
+    """What the controller needs from the track map (see mapping.MapHint)."""
+
+    @property
+    def wheel(self) -> float: ...  # percent
+    @property
+    def speed(self) -> float: ...  # percent
+    @property
+    def authority(self) -> float: ...  # largest allowed change of the wheel, percent
 
 
 @dataclass(frozen=True)
@@ -49,10 +61,7 @@ class PidSpeedController:
         self._recent_wheels: deque[float] = deque(maxlen=_TURN_MEMORY_FRAMES)
         self._lost_since: float | None = None
         self._holding_turn = False
-        self._sent: deque[tuple[float, float, float]] = deque(maxlen=200)  # (time, wheel, speed)
-        self._plant_time = float("-inf")
-        self._plant_steer = 0.0  # [-1, 1] modelled front-wheel lock
-        self._plant_speed = 0.0  # m/s
+        self._car = CarModel(CarParams.from_control(control_cfg))
 
     @property
     def holding_turn(self) -> bool:
@@ -61,8 +70,7 @@ class PidSpeedController:
 
     def note_sent(self, command: ControlCommand) -> None:
         """Tell the delay compensation what was really sent, e.g. after a speed cap or while paused."""
-        if self._sent:
-            self._sent[-1] = (self._sent[-1][0], command.wheel, command.speed)
+        self._car.amend_last(command.wheel, command.speed)
 
     def _pending_yaw(self, now: float) -> float:
         """Yaw (rad, > 0 right) that commands already sent will still add to what the camera shows.
@@ -71,43 +79,8 @@ class PidSpeedController:
         effect. Without subtracting their effect the controller keeps adding steering to a turn
         that is already on its way, overshoots, and swings from lock to lock.
         """
-        cfg = self._cfg
-        seen = now - cfg.plant_delay_s
-        # Advance the wheel/speed model up to the moment the camera shows, dropping used commands.
-        while len(self._sent) > 1 and self._sent[1][0] <= seen:
-            start, wheel, speed = self._sent.popleft()
-            self._advance_plant(wheel, speed, self._sent[0][0] - max(start, self._plant_time))
-            self._plant_time = self._sent[0][0]
-        if not self._sent:
-            return 0.0
-        self._advance_plant(self._sent[0][1], self._sent[0][2], seen - max(self._sent[0][0], self._plant_time))
-        self._plant_time = max(self._plant_time, seen)
-        saved = self._plant_steer, self._plant_speed
-        yaw = 0.0
-        for i, (start, wheel, speed) in enumerate(self._sent):
-            end = self._sent[i + 1][0] if i + 1 < len(self._sent) else now
-            yaw += self._advance_plant(wheel, speed, end - max(start, seen))
-        self._plant_steer, self._plant_speed = saved
-        return yaw
-
-    def _advance_plant(self, wheel: float, speed: float, duration: float) -> float:
-        """Integrate the measured car model for `duration` seconds; returns the yaw change."""
-        cfg = self._cfg
-        yaw = 0.0
-        remaining = min(duration, 1.0)
-        while remaining > 1e-6:
-            dt = min(remaining, 0.04)
-            remaining -= dt
-            self._plant_steer += dt / (cfg.plant_steer_tau_s + dt) * ((wheel - 50.0) / 50.0 - self._plant_steer)
-            lock = abs(self._plant_steer)
-            target = 0.0
-            if speed > 0.0:
-                drag = cfg.plant_static_drag_mps + lock * cfg.plant_steer_drag_mps
-                target = max(0.0, speed / 100.0 * cfg.plant_speed_mps - drag)
-            self._plant_speed += dt / (_PLANT_SPEED_TAU_S + dt) * (target - self._plant_speed)
-            curvature = cfg.plant_curvature_right if self._plant_steer > 0.0 else cfg.plant_curvature_left
-            yaw += curvature * self._plant_steer * self._plant_speed * dt
-        return yaw
+        self._car.catch_up(now)
+        return self._car.pending(now)[0].yaw
 
     @property
     def state(self) -> SteeringControllerState:
@@ -124,10 +97,7 @@ class PidSpeedController:
         self._recent_wheels.clear()
         self._lost_since = None
         self._holding_turn = False
-        self._sent.clear()
-        self._plant_time = float("-inf")
-        self._plant_steer = 0.0
-        self._plant_speed = 0.0
+        self._car.reset()
 
     def _held_turn(self) -> float:
         """Signed wheel offset of the turn being driven, or 0 when the car was going straight."""
@@ -136,8 +106,13 @@ class PidSpeedController:
         offset = median(self._recent_wheels) - 50.0
         return offset if abs(offset) * 2.0 >= self._cfg.lost_hold_min_turn else 0.0
 
-    def compute(self, lane: LaneEstimate, timestamp: float) -> ControlCommand:
-        """Compute a clamped forward-only ControlCommand using real clamped dt."""
+    def compute(self, lane: LaneEstimate, timestamp: float, hint: SteeringHint | None = None) -> ControlCommand:
+        """Compute a clamped forward-only ControlCommand using real clamped dt.
+
+        `hint` is optional advice from the learned track map. It moves the wheel at most
+        `hint.authority` percent away from what the camera alone asks for, and is ignored unless
+        the lane is being tracked.
+        """
         cfg = self._cfg
         ts = float(timestamp)
         if self._state.last_timestamp is None:
@@ -214,6 +189,9 @@ class PidSpeedController:
                 offset = held  # coasting error decays toward zero; do not unwind the turn with it
 
         target_wheel = max(0.0, min(100.0, 50.0 + offset))
+        use_hint = hint is not None and lane.valid
+        if use_hint:
+            target_wheel += max(-hint.authority, min(hint.authority, hint.wheel - target_wheel))
         delta = target_wheel - self._state.last_wheel
         if abs(delta) > cfg.max_wheel_step:
             wheel = self._state.last_wheel + math.copysign(cfg.max_wheel_step, delta)
@@ -249,9 +227,11 @@ class PidSpeedController:
 
         if speed > 0.0 and not lost:
             speed += cfg.turn_throttle_boost * steer_norm
+        if use_hint:
+            speed = hint.speed
         speed = max(0.0, min(100.0, speed))
         if cfg.delay_comp > 0.0:
-            self._sent.append((ts, wheel, speed))
+            self._car.note(ts, wheel, speed)
         self._last_debug = ControllerDebug(
             dt=dt,
             p_term=p_term,
