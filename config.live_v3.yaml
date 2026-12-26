@@ -280,3 +280,11 @@ simulation:
   static_drag_mps: 0.076
   steer_drag_mps: 0.13
   steer_center_error_pct: -3.2
+# Track map learned from the camera during the first lap, with a mini-map in the overlay.
+# Try it on the car in this order: --map show (draws only, steering untouched), then --map assist.
+mapping:
+  enabled: false
+  assist: true
+  wheel_authority: 8.0   # largest wheel percent the map may add; the camera keeps the rest
+  line_gain: 3.0         # wheel percent per centimetre between the racing line ahead and the lane centre
+  brake_share: 0.3       # part of the planned slowdown before turns that is applied; never speeds up

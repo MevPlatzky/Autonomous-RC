@@ -279,12 +279,16 @@ class MappingConfig:
     # Racing plan.
     max_throttle: float = 75.0  # percent
     max_speed_mps: float = 0.22
-    lateral_accel_mps2: float = 0.17  # curve speed = sqrt(this / curvature)
+    lateral_accel_mps2: float = 0.30  # curve speed = sqrt(this / curvature)
     brake_mps2: float = 0.12
     accel_mps2: float = 0.25
-    track_reach_m: float = 0.13  # distance in which the car returns to the racing line
-    # How far (wheel percent) the plan may move the wheel away from the camera-only command.
-    wheel_authority: float = 15.0
+    line_lead_m: float = 0.10  # lean toward the racing line this far ahead of the car
+    line_gain: float = 3.0  # wheel percent per centimetre between the racing line and the lane centre
+    wheel_authority: float = 8.0  # largest wheel percent the map may add
+    brake_lead_m: float = 0.0  # ask for the planned throttle this much earlier
+    # Share of the planned slowdown before a turn that is applied. The camera already brakes, so in
+    # simulation more than this only costs lap time; raise it if the real car enters turns too fast.
+    brake_share: float = 0.3
 
 
 @dataclass(frozen=True)
@@ -1227,7 +1231,10 @@ def _parse_mapping(raw: dict[str, Any]) -> MappingConfig:
         ("lateral_accel_mps2", 0.01, 10.0),
         ("brake_mps2", 0.01, 10.0),
         ("accel_mps2", 0.01, 10.0),
-        ("track_reach_m", 0.03, 1.0),
+        ("line_lead_m", 0.0, 1.0),
+        ("line_gain", 0.0, 30.0),
+        ("brake_lead_m", 0.0, 0.5),
+        ("brake_share", 0.0, 1.0),
         ("wheel_authority", 0.0, 100.0),
     ):
         value = _optional_float(sec, key, "mapping", getattr(MappingConfig, key))

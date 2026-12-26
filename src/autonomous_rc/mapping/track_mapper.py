@@ -26,7 +26,6 @@ from autonomous_rc.mapping.geometry import (
     match_view,
     project_border,
     rotation,
-    wrap_angle,
 )
 from autonomous_rc.mapping.planner import RacingPlan, plan_line
 from autonomous_rc.mapping.road_map import (
@@ -41,13 +40,17 @@ from autonomous_rc.mapping.road_map import (
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 
 _KEYFRAME_M = 0.01
-_RECENT_VIEWS = 12  # views that a new picture is compared with while the map is not closed
+_RECENT_VIEWS = 30  # views that a new picture is compared with while the map is not closed
 _REBUILD_M = 0.06  # driven distance between two background map updates
 _MATCH_GATE_M = 0.02
-_MATCH_SIGMA_M = 0.004
+_LEARN_SIGMA_M, _MATCH_SIGMA_M = 0.008, 0.004  # border noise while learning / on the closed map
 _VIEW_POINTS = 40
-_STEP_NOISE = (0.40, 0.10, 0.30)  # odometry error per metre forward / left and per radian of yaw
-_STEP_FLOOR = (1e-3, 1e-3, 0.04)
+# Odometry error per metre forward / left and per radian of yaw. The measured car model turns very
+# accurately: on the real run live_20261225_134643 trusting the views more lost 59 degrees per lap.
+_LEARN_NOISE, _LEARN_FLOOR = (0.20, 0.05, 0.05), (1e-3, 1e-3, 0.005)
+# On the closed map the views are compared with a fixed reference, so there they may correct more,
+# which is what follows a car that suddenly drives faster or slower than in the first lap.
+_STEP_NOISE, _STEP_FLOOR = (0.40, 0.10, 0.30), (1e-3, 1e-3, 0.04)
 _TRIM_DISTANCE_M = 0.8  # driven distance over which the steering trim is averaged
 _MAX_TRIM = 12.0  # wheel percent
 _WINDOW_BEHIND_M, _WINDOW_AHEAD_M = 0.05, 0.30  # part of the map compared with one picture
@@ -61,7 +64,7 @@ _RELOCK_ONCE_M = 0.02  # the same after a single contradicting picture
 _TRUST_M = 0.06  # driven distance over which the influence of the map fades in
 _BLIND_TRUST_M = 0.10  # and out again while no border is in view
 _SCALE_DISTANCE_M = 0.5  # driven distance over which the real speed is averaged
-_MIN_SCALE, _MAX_SCALE = 0.7, 1.3
+_MIN_SCALE, _MAX_SCALE = 0.5, 1.5  # drag makes a weak battery cost far more speed than voltage
 _MAX_GAP_S = 0.6  # longer pauses between two pictures break the odometry
 _MIN_CLEAN_SHARE = 0.3  # a lap with fewer clean views than this teaches nothing
 _SEARCH_M = 0.25  # lost for longer than this: search the whole lap for the current view
@@ -78,9 +81,9 @@ class MapState(str, Enum):
 class MapHint:
     """Feedforward for the controller; what the current picture asks for stays the reference."""
 
-    wheel: float  # percent that follows the racing line from where the command takes effect
+    steer: float  # bounded wheel percent toward the side of the racing line ahead, > 0 right
     speed_limit: float  # planned throttle, percent: the map may slow the car down, never speed it up
-    authority: float  # how far (wheel percent) the camera-only command may be changed
+    brake_share: float  # [0, 1] how much of that slowdown to apply
     weight: float  # [0, 1] trust in the map; 0 as soon as the camera contradicts it
     line_offset_m: float  # racing line relative to the lane centre here, > 0 left
 
@@ -264,8 +267,9 @@ class TrackMapper:
         scale = self._scale
         step = np.array([scale * motion.forward, -scale * motion.right, -motion.yaw])
         moving = motion.distance > 0.0
-        noise = np.array(_STEP_NOISE) * [scale * motion.distance, scale * motion.distance, abs(motion.yaw)]
-        noise += np.array(_STEP_FLOOR) if moving else 1e-5
+        share, floor = (_LEARN_NOISE, _LEARN_FLOOR) if self._track is None else (_STEP_NOISE, _STEP_FLOOR)
+        noise = np.array(share) * [scale * motion.distance, scale * motion.distance, abs(motion.yaw)]
+        noise += np.array(floor) if moving else 1e-5
         covariance = np.diag(noise**2)
         turn = np.eye(3)
         turn[:2, :2] = rotation(self._pose[2])
@@ -300,7 +304,7 @@ class TrackMapper:
     def _learn(self, view: LineSet, timestamp: float, distance: float, covariance: np.ndarray) -> None:
         if distance > 0.0 and self._recent:
             target = LineSet.join(list(self._recent))
-            match = match_view(view, target, self._pose, covariance, gate_m=_MATCH_GATE_M, sigma_m=_MATCH_SIGMA_M)
+            match = match_view(view, target, self._pose, covariance, gate_m=_MATCH_GATE_M, sigma_m=_LEARN_SIGMA_M)
             if match.inlier_ratio >= _MIN_INLIERS:
                 self._pose = match.pose
         self._progress = self._travel
@@ -458,7 +462,7 @@ class TrackMapper:
         lost = lane.status is TrackingStatus.LOST
         bad = lost or sudden or (match.points >= 6 and not agrees)
         if agrees:
-            if not sudden and distance > 0.0:
+            if not sudden and distance > 0.0 and self._state is MapState.LOCKED:
                 along = float(jump[0] * math.cos(self._pose[2]) + jump[1] * math.sin(self._pose[2]))
                 scale = self._scale * (1.0 + along / _SCALE_DISTANCE_M)
                 self._scale = max(_MIN_SCALE, min(_MAX_SCALE, scale))
@@ -533,28 +537,26 @@ class TrackMapper:
     # --- Hint -----------------------------------------------------------------------------
 
     def _hint(self, track: _LockedTrack, timestamp: float) -> MapHint:
-        """Steer along the racing line from the place where the next command will take effect."""
-        plan, params = track.plan, self._params
+        """What is coming up behind the visible road: the side to lean to, and how fast to arrive.
+
+        Only the road ahead is used, never the believed distance from the line: keeping the car in
+        the lane is the job of the camera, and a second opinion on the position would fight it.
+        """
+        plan, cfg = track.plan, self._cfg
         pending, _, speed = self._car.pending(timestamp)
-        speed *= self._scale
         pose = compose(self._pose, self._scale * pending.forward, -self._scale * pending.right, -pending.yaw)
         i = plan.nearest(pose[:2])
         n = len(plan.s)
         bins_per_m = n / plan.length
-        # The wheels follow with a lag, so read the bend that far ahead.
-        lead = int(round(speed * params.steer_tau_s * bins_per_m))
-        heading = plan.heading[i]
-        delta = pose[:2] - plan.xy[i]
-        aside = float(-math.sin(heading) * delta[0] + math.cos(heading) * delta[1])
-        twist = wrap_angle(float(pose[2] - heading))
-        reach = self._cfg.track_reach_m
-        bend = float(plan.curvature[(i + lead) % n]) - aside / reach**2 - 1.6 * math.sin(twist) / reach
-        lock = -bend / (params.curvature_left if bend > 0.0 else params.curvature_right)
-        wheel = 50.0 + 50.0 * max(-1.0, min(1.0, lock)) + self._car.trim
+        lean = float(plan.offset[(i + int(round(cfg.line_lead_m * bins_per_m))) % n])
+        # The throttle works with the lag of the speed, so ask now for what is needed then.
+        brake = int(round((cfg.brake_lead_m + self._scale * speed * self._params.steer_tau_s) * bins_per_m))
+        limit = float(np.min(plan.throttle[(i + np.arange(brake + 1)) % n]))
+        steer = max(-cfg.wheel_authority, min(cfg.wheel_authority, -100.0 * cfg.line_gain * lean))
         return MapHint(
-            wheel=max(0.0, min(100.0, wheel)),
-            speed_limit=float(plan.throttle[i]),
-            authority=self._cfg.wheel_authority,
+            steer=steer,
+            speed_limit=limit,
+            brake_share=cfg.brake_share,
             weight=self._trust,
             line_offset_m=float(plan.offset[i]),
         )

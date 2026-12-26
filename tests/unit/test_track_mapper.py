@@ -287,6 +287,12 @@ def _lane(error: float, status: TrackingStatus = TrackingStatus.TRACKING) -> Lan
     )
 
 
+def _hint(
+    steer: float = 0.0, speed_limit: float = 100.0, brake_share: float = 1.0, weight: float = 1.0
+) -> MapHint:
+    return MapHint(steer, speed_limit, brake_share, weight, line_offset_m=0.0)
+
+
 def _settled(cfg: AppConfig, lane: LaneEstimate, hint: MapHint | None) -> ControlCommand:
     controller = PidSpeedController(replace(cfg.control, delay_comp=0.0, kd=0.0))
     for i in range(20):
@@ -295,22 +301,31 @@ def _settled(cfg: AppConfig, lane: LaneEstimate, hint: MapHint | None) -> Contro
 
 
 def test_the_map_only_adds_a_bounded_turn_and_never_speed(cfg: AppConfig) -> None:
-    base = _settled(cfg, _lane(0.1), None)
-    push = _settled(cfg, _lane(0.1), MapHint(100.0, 100.0, 15.0, 1.0, 0.0))
-    assert push.wheel == pytest.approx(base.wheel + 15.0)
-    slow = _settled(cfg, _lane(0.1), MapHint(base.wheel, 0.0, 15.0, 1.0, 0.0))
-    assert slow.speed < base.speed
-    assert slow.speed >= cfg.control.min_speed  # never so slow that the car stalls
-    assert _settled(cfg, _lane(0.1), MapHint(base.wheel, 100.0, 15.0, 1.0, 0.0)).speed == base.speed
-    half = _settled(cfg, _lane(0.1), MapHint(100.0, 100.0, 15.0, 0.5, 0.0))
-    assert half.wheel == pytest.approx(base.wheel + 7.5)
+    lane = _lane(0.1)
+    base = _settled(cfg, lane, None)
+    push = _settled(cfg, lane, _hint(steer=8.0))
+    assert push.wheel == pytest.approx(base.wheel + 8.0)
+    assert _settled(cfg, lane, _hint(steer=8.0, weight=0.5)).wheel == pytest.approx(base.wheel + 4.0)
+    slow = _settled(cfg, lane, _hint(speed_limit=0.0))
+    assert cfg.control.min_speed <= slow.speed < base.speed  # never so slow that the car stalls
+    part = _settled(cfg, lane, _hint(speed_limit=0.0, brake_share=0.5))
+    assert part.speed == pytest.approx(0.5 * (base.speed + slow.speed))
+    assert _settled(cfg, lane, _hint(speed_limit=100.0)) == base
+
+
+def test_the_hint_of_the_mapper_is_bounded(locked: tuple[World, TrackMapper], cfg: AppConfig) -> None:
+    world, mapper = locked
+    hints = [hint for _, hint in _until(world, mapper, 2.7) if hint is not None]
+    assert len(hints) > 100
+    assert max(abs(h.steer) for h in hints) <= cfg.mapping.wheel_authority
+    assert all(0.0 <= h.weight <= 1.0 and h.speed_limit > 0.0 for h in hints)
 
 
 def test_the_camera_wins_against_the_map(cfg: AppConfig) -> None:
-    opposite = MapHint(0.0, 10.0, 15.0, 1.0, 0.0)
-    assert _settled(cfg, _lane(0.6), opposite) == _settled(cfg, _lane(0.6), None)
+    for turn in (0.6, -0.6):  # a hard turn is never eased by the map
+        assert _settled(cfg, _lane(turn), _hint(steer=-20.0 * turn)) == _settled(cfg, _lane(turn), None)
     coasting = _lane(0.1, TrackingStatus.COASTING)
-    assert _settled(cfg, coasting, MapHint(80.0, 10.0, 15.0, 1.0, 0.0)) == _settled(cfg, coasting, None)
+    assert _settled(cfg, coasting, _hint(steer=8.0, speed_limit=10.0)) == _settled(cfg, coasting, None)
 
 
 # --- Mini-map ----------------------------------------------------------------------------------

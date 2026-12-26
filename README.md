@@ -19,7 +19,7 @@ Real-time autonomous driving framework for a Wi-Fi FPV RC car. Given a live FPV 
 ### Explicit Exclusions (Out of Scope for MVP)
 - **No Reinforcement Learning (RL / Deep RL)**: Deterministic Computer Vision (OpenCV) + Closed-Loop Control (PID) only.
 - **No Cybersecurity / Encryption / Auth**: No TLS, tokens, or packet encryption (course toy/game scope).
-- **No Final-Project Extensions**: No YOLO object detection, Optical Flow speed estimation, SLAM/mapping, multi-car overtaking, top-down webcam tracking, or external traffic-light apps.
+- **No Final-Project Extensions**: No YOLO object detection, Optical Flow speed estimation, multi-car overtaking, top-down webcam tracking, or external traffic-light apps.
 
 ---
 
@@ -33,6 +33,7 @@ src/autonomous_rc/
 │   ├── types.py                # FramePacket, ControlCommand, BatteryLevel, VideoMetadata, CameraProfileReport
 │   └── interfaces.py           # FrameSource, Actuator, CarBackend ABCs
 ├── pipeline.py                 # Backend-agnostic AutonomousPipeline orchestrator
+├── mapping/                    # Optional track map: first-lap learning, racing line, mini-map data
 ├── perception/                 # Track-color-agnostic lane detection & full-res overlay
 │   ├── types.py                # TrackingStatus, LaneEstimate, ColorSample
 │   ├── lane_detector.py        # Downscale, ROI, Top-Hat/Black-Hat, gating, EMA/coasting, color sampling
@@ -134,6 +135,7 @@ Open the printed `PC` address, or the `Phone` address from a phone on the same W
 - **Safety:** the session always opens PAUSED. A real car also pauses when the controlling browser is silent for 2 seconds or the lane is lost.
 - **Laps** come from simulator ground truth (display only). The real car has no lap sensor, so laps are marked with the `LAP` button.
 - **Speed %** is the command sent to the car, not a measured speed.
+- **Track map (optional, off by default):** `--map show` learns the track during the first lap and draws a mini-map (white: borders, green: planned racing line, orange: the car) into the live view and `overlay.mp4`; steering is untouched. `--map assist` also lets the map lean the car toward the racing line ahead (at most 8 % wheel) and slow it before turns. The camera always wins: as soon as the picture contradicts the map, its influence drops to 0 (`RELOCKING`). The same option exists in `run_simulator.py` and `run_live.py`. The map is relearned on every START. It was checked in the simulator and on a recorded real run, not yet while driving the real car.
 - Recorded races are saved under `runs/` and appear in the gallery (`--runs-dir` selects another folder).
 
 ### 7. What Happened in That Run?

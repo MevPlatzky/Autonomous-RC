@@ -19,7 +19,7 @@ Given a live FPV video stream from a mini Wi-Fi RC car, autonomously compute nor
 ### 1.3 Explicit Exclusions (Out of Scope for MVP)
 - No Reinforcement Learning (RL / Deep RL).
 - No cybersecurity, TLS, authentication, or packet encryption (course toy/game scope).
-- No YOLO object detection, Optical Flow speed estimation, SLAM/track mapping, multi-car overtaking, top-down webcam tracking, or external traffic-light integration.
+- No YOLO object detection, Optical Flow speed estimation, multi-car overtaking, top-down webcam tracking, or external traffic-light integration.
 
 ---
 
