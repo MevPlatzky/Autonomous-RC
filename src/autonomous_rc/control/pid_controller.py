@@ -12,7 +12,6 @@ from autonomous_rc.core.types import ControlCommand
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 
 _TURN_MEMORY_FRAMES = 5  # tracked frames whose median wheel defines "the turn we were in"
-_PLANT_SPEED_TAU_S = 0.32  # measured speed response of the real car
 _ERROR_PER_RAD = 0.766  # lateral_error per radian of yaw near the image centre (focal_ratio / 0.5)
 _LOST_STOP_RAMP_S = 0.3  # after the hold window the car rolls to a stop within this time
 
@@ -104,7 +103,7 @@ class PidSpeedController:
             if speed > 0.0:
                 drag = cfg.plant_static_drag_mps + lock * cfg.plant_steer_drag_mps
                 target = max(0.0, speed / 100.0 * cfg.plant_speed_mps - drag)
-            self._plant_speed += dt / (_PLANT_SPEED_TAU_S + dt) * (target - self._plant_speed)
+            self._plant_speed += dt / (cfg.plant_speed_tau_s + dt) * (target - self._plant_speed)
             curvature = cfg.plant_curvature_right if self._plant_steer > 0.0 else cfg.plant_curvature_left
             yaw += curvature * self._plant_steer * self._plant_speed * dt
         return yaw
