@@ -42,13 +42,20 @@ MAX_STOP_EVENTS = 50
 ACTIVE = ("RUNNING", "WAITING")  # WAITING: a stalled drive that goes on by itself, so the car may move any moment
 # Offered in the UI. True marks a config that is faster in simulation but leaves the lane more often.
 CONFIG_CHOICES = {
+    "config.live_v3.yaml": False,
     "config.live_v2.yaml": False,
     "config.live_v1.yaml": False,
     "config.night.yaml": False,
     "config.night_fast.yaml": True,
     "config.tuned.yaml": False,
 }
-DEFAULT_CONFIGS = ("config.live_v2.yaml", "config.live_v1.yaml", "config.night.yaml", "config.tuned.yaml")  # the first that exists
+DEFAULT_CONFIGS = (  # the first that exists
+    "config.live_v3.yaml",
+    "config.live_v2.yaml",
+    "config.live_v1.yaml",
+    "config.night.yaml",
+    "config.tuned.yaml",
+)
 ACTIONS = ("start", "pause", "rearm", "faster", "slower", "lap", "new_race")
 _KEY = {"rearm": ord("e"), "faster": ord("+"), "slower": ord("-")}
 
