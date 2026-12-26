@@ -19,6 +19,7 @@ if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
 from autonomous_rc.config import load_config
+from autonomous_rc.mapping import MAP_MODES
 from autonomous_rc.web.server import WebServer, lan_addresses
 from autonomous_rc.web.session import SessionManager
 
@@ -34,6 +35,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Config YAML (default: config.live_v2.yaml, else live_v1, else config.night.yaml, else config.tuned.yaml).",
+    )
+    parser.add_argument(
+        "--map", choices=MAP_MODES, default=None, help="Track map: off, show (learn and draw only), assist (default: config)."
     )
     parser.add_argument("--runs-dir", type=Path, default=None, help="Recordings folder (default: runs/).")
     parser.add_argument(
@@ -62,7 +66,7 @@ def main(argv: list[str] | None = None) -> int:
     cv2.setNumThreads(1)
     sys.setswitchinterval(0.0005)
     os.chdir(_REPO_ROOT)  # track images in sim_tracks.yaml are relative to the repo
-    manager = SessionManager(config, runs_dir=runs_dir, dry_run=args.dry_run)
+    manager = SessionManager(config, runs_dir=runs_dir, dry_run=args.dry_run, map_mode=args.map)
     try:
         load_config(manager.config_path)
         server = bind(args.host, args.port, manager)

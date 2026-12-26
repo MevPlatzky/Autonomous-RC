@@ -257,7 +257,8 @@ class SimulationConfig:
 class MappingConfig:
     """Track map learned while driving, and the racing line used from the second lap on."""
 
-    enabled: bool = False
+    enabled: bool = False  # learn the map and show it
+    assist: bool = True  # also let it slow the car before turns and use the road width
     # Car model used when the control section holds no measured car (control.delay_comp = 0).
     use_measured_car: bool = True
     speed_mps: float = 0.308  # at full throttle (byte 155)
@@ -283,7 +284,7 @@ class MappingConfig:
     accel_mps2: float = 0.25
     track_reach_m: float = 0.13  # distance in which the car returns to the racing line
     # How far (wheel percent) the plan may move the wheel away from the camera-only command.
-    wheel_authority: float = 40.0
+    wheel_authority: float = 15.0
 
 
 @dataclass(frozen=True)
@@ -1206,7 +1207,7 @@ def _parse_mapping(raw: dict[str, Any]) -> MappingConfig:
     sec = _require_section(raw, "mapping")
     values: dict[str, Any] = {
         key: _optional_bool(sec, key, "mapping", getattr(MappingConfig, key))
-        for key in ("enabled", "use_measured_car")
+        for key in ("enabled", "assist", "use_measured_car")
     }
     for key, low, high in (
         ("speed_mps", 0.01, 3.0),

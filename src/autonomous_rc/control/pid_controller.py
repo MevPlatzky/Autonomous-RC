@@ -15,6 +15,7 @@ from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 
 _TURN_MEMORY_FRAMES = 5  # tracked frames whose median wheel defines "the turn we were in"
 _ERROR_PER_RAD = 0.766  # lateral_error per radian of yaw near the image centre (focal_ratio / 0.5)
+_HINT_CONFLICT = 50.0  # map and camera want opposite turns by more than this (percent): ignore the map
 _LOST_STOP_RAMP_S = 0.3  # after the hold window the car rolls to a stop within this time
 
 
@@ -35,9 +36,11 @@ class SteeringHint(Protocol):
     @property
     def wheel(self) -> float: ...  # percent
     @property
-    def speed(self) -> float: ...  # percent
+    def speed_limit(self) -> float: ...  # percent
     @property
     def authority(self) -> float: ...  # largest allowed change of the wheel, percent
+    @property
+    def weight(self) -> float: ...  # [0, 1] trust in the map
 
 
 @dataclass(frozen=True)
@@ -109,9 +112,10 @@ class PidSpeedController:
     def compute(self, lane: LaneEstimate, timestamp: float, hint: SteeringHint | None = None) -> ControlCommand:
         """Compute a clamped forward-only ControlCommand using real clamped dt.
 
-        `hint` is optional advice from the learned track map. It moves the wheel at most
-        `hint.authority` percent away from what the camera alone asks for, and is ignored unless
-        the lane is being tracked.
+        `hint` is optional feedforward from the learned track map. The camera always wins: the hint
+        moves the wheel at most `hint.authority` percent away from what the picture asks for, may
+        lower the speed but never raise it, and is ignored while the lane is not being tracked or
+        when it asks for a turn to the other side.
         """
         cfg = self._cfg
         ts = float(timestamp)
@@ -189,9 +193,11 @@ class PidSpeedController:
                 offset = held  # coasting error decays toward zero; do not unwind the turn with it
 
         target_wheel = max(0.0, min(100.0, 50.0 + offset))
-        use_hint = hint is not None and lane.valid
-        if use_hint:
-            target_wheel += max(-hint.authority, min(hint.authority, hint.wheel - target_wheel))
+        trust = hint.weight if hint is not None and lane.status == TrackingStatus.TRACKING else 0.0
+        if hint is not None and trust > 0.0:
+            if (hint.wheel - 50.0) * (target_wheel - 50.0) < 0.0 and abs(hint.wheel - target_wheel) > _HINT_CONFLICT:
+                trust = 0.0
+            target_wheel += trust * max(-hint.authority, min(hint.authority, hint.wheel - target_wheel))
         delta = target_wheel - self._state.last_wheel
         if abs(delta) > cfg.max_wheel_step:
             wheel = self._state.last_wheel + math.copysign(cfg.max_wheel_step, delta)
@@ -227,8 +233,10 @@ class PidSpeedController:
 
         if speed > 0.0 and not lost:
             speed += cfg.turn_throttle_boost * steer_norm
-        if use_hint:
-            speed = hint.speed
+        if hint is not None and trust > 0.0:
+            # Never below the throttle that still turns the car at this steering lock.
+            floor = min(speed, cfg.min_speed + cfg.turn_throttle_boost * steer_norm)
+            speed -= trust * max(0.0, speed - max(floor, hint.speed_limit))
         speed = max(0.0, min(100.0, speed))
         if cfg.delay_comp > 0.0:
             self._car.note(ts, wheel, speed)

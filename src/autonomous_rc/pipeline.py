@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 import time
+from typing import Any
 
 import numpy as np
 
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.interfaces import CarBackend
 from autonomous_rc.core.types import ControlCommand, FramePacket
+from autonomous_rc.mapping import TrackMapper
 from autonomous_rc.perception.lane_detector import LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
@@ -56,7 +58,9 @@ class AutonomousPipeline:
         detector: LaneDetector,
         controller: PidSpeedController,
         renderer: OverlayRenderer,
+        mapper: TrackMapper | None = None,
     ) -> None:
+        self._mapper = mapper
         self._detector = detector
         self._controller = controller
         self._renderer = renderer
@@ -76,14 +80,14 @@ class AutonomousPipeline:
     def step(self, packet: FramePacket, fps: float = 0.0) -> StepResult:
         """Execute one full perception + PID + overlay pass without mutating packet.image."""
         t0 = time.perf_counter()
-        lane = self._detector.detect(packet)
-        command = self._controller.compute(lane, packet.timestamp)
+        lane, command = self._decide(packet)
         overlay = self._renderer.render(
             packet.image,
             lane,
             command,
             fps=fps,
             profile_name=lane.profile_name,
+            track_map=self._track_map(),
         )
         processing_ms = (time.perf_counter() - t0) * 1000.0
         return StepResult(
@@ -92,6 +96,19 @@ class AutonomousPipeline:
             overlay_image=overlay,
             processing_ms=processing_ms,
         )
+
+    def _decide(self, packet: FramePacket) -> tuple[LaneEstimate, ControlCommand]:
+        lane = self._detector.detect(packet)
+        if self._mapper is None:
+            return lane, self._controller.compute(lane, packet.timestamp)
+        h, w = packet.image.shape[:2]
+        hint = self._mapper.update(lane, packet.timestamp, (w, h))
+        command = self._controller.compute(lane, packet.timestamp, hint)
+        self._mapper.note_sent(command)
+        return lane, command
+
+    def _track_map(self) -> dict[str, Any] | None:
+        return self._mapper.snapshot() if self._mapper is not None else None
 
     def run(
         self,
@@ -103,6 +120,8 @@ class AutonomousPipeline:
         """Drive the pipeline over backend frames until EOF, stop callback, or error."""
         self._detector.reset()
         self._controller.reset()
+        if self._mapper is not None:
+            self._mapper.reset()
 
         total = 0
         tracked = 0
@@ -128,8 +147,7 @@ class AutonomousPipeline:
                     break
 
                 t0 = time.perf_counter()
-                lane = self._detector.detect(packet)
-                command = self._controller.compute(lane, packet.timestamp)
+                lane, command = self._decide(packet)
                 # Actuate FIRST: in live driving, overlay rendering runs strictly after/decoupled from control.
                 backend.send_command(command)
                 overlay = self._renderer.render(
@@ -138,6 +156,7 @@ class AutonomousPipeline:
                     command,
                     fps=ema_fps,
                     profile_name=lane.profile_name,
+                    track_map=self._track_map(),
                 )
                 processing_ms = (time.perf_counter() - t0) * 1000.0
                 result = StepResult(

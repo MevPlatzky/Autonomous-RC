@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 import cv2
 import numpy as np
 
 from autonomous_rc.config import OverlayConfig
 from autonomous_rc.core.types import ControlCommand
+from autonomous_rc.perception.mini_map import MiniMap
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 
 
@@ -22,6 +26,7 @@ class OverlayRenderer:
 
     def __init__(self, overlay_cfg: OverlayConfig) -> None:
         self._cfg = overlay_cfg
+        self._mini_map = MiniMap()
 
     def render(
         self,
@@ -30,8 +35,11 @@ class OverlayRenderer:
         command: ControlCommand,
         fps: float,
         profile_name: str,
+        track_map: Mapping[str, Any] | None = None,
     ) -> np.ndarray:
         """Return a new annotated BGR frame without mutating the input image.
+
+        `track_map` is TrackMapper.snapshot(); None draws no mini-map.
 
         Note: In live driving, call render() strictly AFTER dispatching the control
         command (or on a decoupled thread) so visualization adds zero actuation latency.
@@ -207,4 +215,6 @@ class OverlayRenderer:
             cv2.LINE_AA,
         )
 
+        if track_map is not None:
+            self._mini_map.draw(out, track_map, hud_h)
         return out

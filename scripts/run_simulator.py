@@ -21,6 +21,7 @@ if str(_SRC_DIR) not in sys.path:
 from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import FramePacket
+from autonomous_rc.mapping import MAP_MODES, TrackMapper, with_map_mode
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.pipeline import AutonomousPipeline, StepResult
@@ -79,6 +80,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--randomize", action="store_true", help="Enable light domain randomization.")
     parser.add_argument("--latency-frames", type=int, default=None, help="Override command latency_frames.")
     parser.add_argument("--frame-drop-prob", type=float, default=None, help="Override frame_drop_prob.")
+    parser.add_argument(
+        "--map", choices=MAP_MODES, default=None, help="Track map: off, show (learn and draw only), assist (default: config)."
+    )
     parser.add_argument("--track-image", type=Path, default=None, help="Optional custom board image path.")
     parser.add_argument("--no-previews", action="store_true", help="Skip saving runs/sim_tracks previews.")
     parser.add_argument("--show", action="store_true", help="Show FPV overlay + live top-down minimap.")
@@ -195,7 +199,9 @@ def run_episode(
     detector = LaneDetector(cfg.perception, profile_name=profile_name)
     controller = PidSpeedController(cfg.control)
     renderer = OverlayRenderer(cfg.overlay)
-    pipeline = AutonomousPipeline(detector, controller, renderer)
+    # In the simulator time stands still while the map is computed, so results stay repeatable.
+    mapper = TrackMapper(cfg, synchronous=True) if cfg.mapping.enabled else None
+    pipeline = AutonomousPipeline(detector, controller, renderer, mapper)
 
     with SimulatorBackend(
         cfg,
@@ -290,7 +296,7 @@ def _apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
     rec = cfg.recorder
     if args.output_dir is not None:
         rec = replace(rec, output_dir=str(args.output_dir))
-    return replace(cfg, simulation=sim, recorder=rec)
+    return with_map_mode(replace(cfg, simulation=sim, recorder=rec), args.map)
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -72,6 +72,7 @@ class ViewFrame:
     fps: float
     record_time: float | None  # None: show only, do not record
     diag: Diagnostics | None = None
+    track_map: dict[str, Any] | None = None  # TrackMapper.snapshot(), for the mini-map
 
 
 class ViewPublisher:
@@ -225,7 +226,12 @@ class ViewPublisher:
 
     def _render(self, frame: ViewFrame) -> np.ndarray:
         return self._renderer.render(
-            frame.packet.image, frame.lane, frame.command, fps=frame.fps, profile_name=frame.lane.profile_name
+            frame.packet.image,
+            frame.lane,
+            frame.command,
+            fps=frame.fps,
+            profile_name=frame.lane.profile_name,
+            track_map=frame.track_map,
         )
 
     @staticmethod

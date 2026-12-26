@@ -6,9 +6,11 @@ import argparse
 from collections.abc import Callable
 from dataclasses import replace
 from enum import Enum
+import logging
 from pathlib import Path
 import sys
 import time
+from typing import Any
 
 import cv2
 import numpy as np
@@ -24,10 +26,13 @@ from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.hardware.protocol import UdpCommandClient
+from autonomous_rc.mapping import MAP_MODES, MapHint, TrackMapper, with_map_mode
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 from autonomous_rc.recording.race_recorder import RaceRecorder
+
+LOG = logging.getLogger(__name__)
 
 WINDOW = "RC Live - CLICK HERE"
 CAP_STEP = 5.0
@@ -68,7 +73,9 @@ class LiveSession:
         speed_cap: float = DEFAULT_CAP,
         pause_on_lost: bool = True,
         lost_timeout_s: float = LOST_TIMEOUT_S,
+        mapper: TrackMapper | None = None,
     ) -> None:
+        self._mapper = mapper
         self._backend_factory = backend_factory
         self.backend = backend_factory()
         self._detector = detector
@@ -122,7 +129,7 @@ class LiveSession:
         if self._first_after_stall:  # no derivative kick from the unknown error before the gap
             self._first_after_stall = False
             self._controller.state.prev_error = max(-1.0, min(1.0, lane.lateral_error))
-        command = self._controller.compute(lane, packet.timestamp)
+        command = self._controller.compute(lane, packet.timestamp, self._map_hint(lane, packet))
         command = replace(command, speed=min(command.speed, self.speed_cap))
 
         if lane.status == TrackingStatus.LOST:
@@ -148,6 +155,8 @@ class LiveSession:
         self.backend.send_command(command)
         t3 = time.perf_counter()
         self._controller.note_sent(command)  # the cap or a pause may have changed the computed command
+        if self._mapper is not None:
+            self._mapper.note_sent(command)
         self.timing = {
             "grab_ms": packet.grab_ms,
             "convert_ms": packet.convert_ms,
@@ -157,6 +166,23 @@ class LiveSession:
             "send_ms": (t3 - t2) * 1000.0,
         }
         return lane, command
+
+    def _map_hint(self, lane: LaneEstimate, packet: FramePacket) -> MapHint | None:
+        """Advance the track map. A failure in it only switches the map off; the camera drives on."""
+        if self._mapper is None or self.state != LiveState.RUNNING:
+            return None
+        h, w = packet.image.shape[:2]
+        try:
+            return self._mapper.update(lane, packet.timestamp, (w, h))
+        except Exception:
+            LOG.exception("track map switched off")
+            self._mapper = None
+            return None
+
+    @property
+    def track_map(self) -> dict[str, Any] | None:
+        """Snapshot for the mini-map, or None when mapping is off."""
+        return self._mapper.snapshot() if self._mapper is not None else None
 
     def handle_key(self, key: int) -> bool:
         """Apply one key press. Returns False when the session should quit."""
@@ -174,6 +200,8 @@ class LiveSession:
                 self.message = "no fresh video or link - try again"
             elif self.state == LiveState.PAUSED:
                 self._controller.reset()
+                if self._mapper is not None:  # the car may have been moved: learn the track again
+                    self._mapper.reset()
                 self._lost_since = None
                 self.state = LiveState.RUNNING
                 self.message = ""
@@ -268,7 +296,7 @@ def run_loop(
                 inst = 1.0 / (packet.timestamp - last_ts)
                 fps = inst if fps == 0.0 else 0.1 * inst + 0.9 * fps
             last_ts = packet.timestamp
-            view = renderer.render(packet.image, lane, command, fps=fps, profile_name=lane.profile_name)
+            view = renderer.render(packet.image, lane, command, fps=fps, profile_name=lane.profile_name, track_map=session.track_map)
             if recorder is not None:
                 if t0 is None:
                     t0 = packet.timestamp
@@ -304,6 +332,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--max-speed-cap", type=float, default=DEFAULT_CAP, help="Initial speed cap in percent (+/- adjusts live)."
     )
+    parser.add_argument(
+        "--map", choices=MAP_MODES, default=None, help="Track map: off, show (learn and draw only), assist (default: config)."
+    )
     parser.add_argument("--record", action="store_true", help="Save original.mp4, overlay.mp4, telemetry.csv.")
     parser.add_argument("--dry-run", action="store_true", help="Real camera, but no UDP packet is ever sent.")
     parser.add_argument(
@@ -326,7 +357,7 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: --max-speed-cap must be in 0..100", file=sys.stderr)
         return 1
     try:
-        cfg = load_config(args.config)
+        cfg = with_map_mode(load_config(args.config), args.map)
         detector = LaneDetector(cfg.perception, profile_name=args.profile)
     except (FileNotFoundError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -338,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
         PidSpeedController(cfg.control),
         speed_cap=args.max_speed_cap,
         pause_on_lost=not args.no_pause_on_lost,
+        mapper=TrackMapper(cfg) if cfg.mapping.enabled else None,
     )
     recorder: RaceRecorder | None = None
     try:

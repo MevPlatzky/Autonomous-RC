@@ -1,0 +1,363 @@
+"""Track mapper tests in a small synthetic world: no rendering, so many laps run in seconds."""
+
+from __future__ import annotations
+
+from collections import deque
+from dataclasses import replace
+import math
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from autonomous_rc.config import AppConfig, load_config
+from autonomous_rc.control.car_model import CarModel, CarParams
+from autonomous_rc.control.pid_controller import PidSpeedController
+from autonomous_rc.core.types import ControlCommand
+from autonomous_rc.mapping import MapHint, MapState, TrackMapper, with_map_mode
+from autonomous_rc.mapping.geometry import LineSet
+from autonomous_rc.mapping.road_map import KeyFrame, refine_road
+from autonomous_rc.perception.overlay import OverlayRenderer
+from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+SIZE = (640, 360)
+DT = 0.04
+HALF_WIDTH = 0.065
+
+
+@pytest.fixture(scope="module")
+def cfg() -> AppConfig:
+    config = load_config(REPO_ROOT / "config.live_v2.yaml")
+    control = replace(
+        config.control,
+        plant_delay_s=0.16,
+        plant_steer_tau_s=0.05,
+        plant_speed_tau_s=0.5,
+        plant_curvature_left=8.0,
+        plant_curvature_right=9.0,
+    )
+    return with_map_mode(replace(config, control=control), "assist")
+
+
+def _loop(length: float, width: float, radius: float) -> np.ndarray:
+    """Counter-clockwise rounded rectangle, 5 mm steps, starting on the lower straight."""
+    parts = []
+    x, y = 0.5 * length - radius, 0.5 * width - radius
+    for (cx, cy), start in zip(((x, -y), (x, y), (-x, y), (-x, -y)), (-90, 0, 90, 180)):
+        a = np.radians(np.linspace(start, start + 90, 40))
+        parts.append(np.column_stack([cx + radius * np.cos(a), cy + radius * np.sin(a)]))
+    pts = np.vstack([[[0.0, -0.5 * width]], *parts, [[0.0, -0.5 * width]]])
+    s = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
+    at = np.arange(0.0, s[-1], 0.005)
+    return np.column_stack([np.interp(at, s, pts[:, k]) for k in (0, 1)])
+
+
+class World:
+    """A car with the modelled delay and lags that follows the lane centre and sees both borders."""
+
+    def __init__(self, cfg: AppConfig, *, clockwise: bool = False, speed_factor: float = 1.0) -> None:
+        center = _loop(0.95, 0.55, 0.16)
+        self.center = center[::-1] if clockwise else center
+        step = np.roll(self.center, -1, axis=0) - np.roll(self.center, 1, axis=0)
+        step /= np.hypot(*step.T)[:, None]
+        self.normal = np.column_stack([-step[:, 1], step[:, 0]])
+        self.length = len(center) * 0.005
+        self.params = CarParams.from_control(cfg.control)
+        self.cfg = cfg
+        self.pose = np.array([*self.center[0], math.atan2(step[0, 1], step[0, 0])])
+        self.start = self.pose.copy()
+        self.speed_factor = speed_factor
+        self.speed = self.steer = self.time = self.driven = 0.0
+        self.sent = deque([ControlCommand(50.0, 0.0)] * 4)
+        self.view_shift = 0.0  # metres that the seen borders are moved sideways: a contradiction
+
+    @property
+    def laps(self) -> float:
+        return self.driven / self.length
+
+    def lane(self, status: TrackingStatus = TrackingStatus.TRACKING) -> LaneEstimate:
+        borders = []
+        for side in (1.0, -1.0):
+            xy = self.center + (side * HALF_WIDTH + self.view_shift) * self.normal - self.pose[:2]
+            c, s = math.cos(self.pose[2]), math.sin(self.pose[2])
+            forward, left = c * xy[:, 0] + s * xy[:, 1], -s * xy[:, 0] + c * xy[:, 1]
+            index = int(np.argmin(np.hypot(*(self.center - self.pose[:2]).T)))
+            order = (index + np.arange(0, 80)) % len(xy)
+            forward, left = forward[order], left[order]
+            seen = (forward > 0.07) & (forward < 0.4) & (np.abs(left) < 1.2 * forward)
+            p = self.cfg.perception
+            v = p.horizon_ratio * SIZE[1] + p.focal_ratio * SIZE[0] * 0.052 / forward[seen]
+            u = 0.5 * SIZE[0] - left[seen] * p.focal_ratio * SIZE[0] / forward[seen]
+            borders.append(tuple((float(a), float(b)) for a, b in zip(u, v)))
+        return LaneEstimate(
+            status=status,
+            valid=status is not TrackingStatus.LOST,
+            lateral_error=0.0,
+            curvature=0.0,
+            confidence=1.0,
+            lookahead_point=None,
+            centerline_points=(),
+            roi_box=(0, 0, *SIZE),
+            matched_scanlines=8,
+            total_scanlines=8,
+            profile_name="test",
+            left_border_points=borders[0],
+            right_border_points=borders[1],
+        )
+
+    def command(self) -> ControlCommand:
+        """Pure pursuit on the true centre, from where the command takes effect."""
+        ahead = 0.10 + self.speed * 0.2
+        index = int(np.argmin(np.hypot(*(self.center - self.pose[:2]).T))) + int(ahead / 0.005)
+        dx, dy = self.center[index % len(self.center)] - self.pose[:2]
+        alpha = math.remainder(math.atan2(dy, dx) - self.pose[2], 2.0 * math.pi)
+        bend = 2.0 * math.sin(alpha) / math.hypot(dx, dy)
+        lock = -bend / (self.params.curvature_left if bend > 0 else self.params.curvature_right)
+        return ControlCommand(50.0 + 50.0 * max(-1.0, min(1.0, lock)), 62.0)
+
+    def drive(self, command: ControlCommand) -> None:
+        self.sent.append(command)
+        active = self.sent.popleft()
+        model = CarModel(self.params)
+        self.steer += DT / (self.params.steer_tau_s + DT) * ((active.wheel - 50.0) / 50.0 - self.steer)
+        target = self.speed_factor * model.steady_speed(active.speed, abs(self.steer))
+        self.speed += DT / (self.params.speed_tau_s + DT) * (target - self.speed)
+        curvature = self.params.curvature_right if self.steer > 0 else self.params.curvature_left
+        self.pose[2] -= curvature * self.steer * self.speed * DT
+        self.pose[:2] += self.speed * DT * np.array([math.cos(self.pose[2]), math.sin(self.pose[2])])
+        self.driven += self.speed * DT
+        self.time += DT
+
+    def map_error(self, mapper: TrackMapper) -> tuple[float, float]:
+        """(along, across) the lane, metres: where the mapper believes the car is minus where it is."""
+        road = mapper.road
+        assert road is not None
+        s, offset = mapper._locate(road, None)
+        delta = self.pose[:2] - self.center
+        index = int(np.argmin(np.hypot(*delta.T)))
+        along = math.remainder(s / road.length - index / len(self.center), 1.0) * self.length
+        return along, offset - float(delta[index] @ self.normal[index])
+
+
+def _step(world: World, mapper: TrackMapper, status: TrackingStatus = TrackingStatus.TRACKING) -> MapHint | None:
+    hint = mapper.update(world.lane(status), world.time, SIZE)
+    command = world.command()
+    mapper.note_sent(command)
+    world.drive(command)
+    return hint
+
+
+def _until(world: World, mapper: TrackMapper, laps: float) -> list[tuple[MapState, MapHint | None]]:
+    log = []
+    while world.laps < laps:
+        log.append((mapper.state, _step(world, mapper)))
+        assert world.time < 200.0
+    return log
+
+
+@pytest.fixture()
+def locked(cfg: AppConfig) -> tuple[World, TrackMapper]:
+    """Car and mapper shortly after the first lap was closed."""
+    world, mapper = World(cfg), TrackMapper(cfg, synchronous=True)
+    _until(world, mapper, 1.6)
+    assert mapper.state is MapState.LOCKED
+    return world, mapper
+
+
+@pytest.mark.parametrize("clockwise", [False, True])
+def test_first_lap_is_learned_from_zero(cfg: AppConfig, clockwise: bool) -> None:
+    world, mapper = World(cfg, clockwise=clockwise), TrackMapper(cfg, synchronous=True)
+    # The loop looks the same after half a lap; that must not close the map.
+    assert all(state is MapState.LEARNING and hint is None for state, hint in _until(world, mapper, 0.95))
+    _until(world, mapper, 1.6)
+    assert (mapper.state, mapper.laps) == (MapState.LOCKED, 1)
+    road = mapper.road
+    assert road is not None and road.closed
+    assert road.length == pytest.approx(world.length, rel=0.04)
+    assert float(np.median(road.left + road.right)) == pytest.approx(2 * HALF_WIDTH, abs=0.008)
+    along, across = world.map_error(mapper)
+    assert abs(along) < 0.03 and abs(across) < 0.01
+    mapper.reset()
+    assert (mapper.state, mapper.laps, mapper.road) == (MapState.LEARNING, 0, None)
+    assert mapper.snapshot()["left"] == []
+
+
+@pytest.mark.parametrize("factor", [0.90, 0.95, 1.08])
+def test_a_speed_change_after_the_first_lap_does_not_shift_the_map(
+    locked: tuple[World, TrackMapper], factor: float
+) -> None:
+    world, mapper = locked
+    world.speed_factor = factor
+    errors, states = [], []
+    while world.laps < 3.3:
+        _step(world, mapper)
+        errors.append(world.map_error(mapper))
+        states.append(mapper.state)
+    along, across = np.abs(errors).max(axis=0)
+    assert along < 0.05 and across < 0.012
+    assert np.mean([s is MapState.LOCKED for s in states]) > 0.95
+    assert mapper.laps == 3
+    assert mapper._scale == pytest.approx(factor, abs=0.06)
+
+
+def test_contradiction_with_the_camera_silences_the_map_in_the_same_frame(
+    locked: tuple[World, TrackMapper],
+) -> None:
+    world, mapper = locked
+    while (hint := _step(world, mapper)) is None or hint.weight < 1.0:
+        pass
+    world.view_shift = 0.05  # the borders are suddenly somewhere else
+    assert _step(world, mapper) is None
+    assert mapper.state is MapState.RELOCKING
+    assert mapper.snapshot()["trust"] == 0.0
+    for _ in range(10):
+        assert _step(world, mapper) is None
+    world.view_shift = 0.0
+    hints = [_step(world, mapper) for _ in range(120)]
+    assert mapper.state is MapState.LOCKED
+    weights = [h.weight for h in hints if h is not None]
+    assert weights[0] < 0.5 and weights[-1] == 1.0  # fades back in
+    assert mapper.laps >= 1
+
+
+def test_only_clean_laps_reinforce_the_map(cfg: AppConfig) -> None:
+    for status, learns in ((TrackingStatus.TRACKING, True), (TrackingStatus.COASTING, False)):
+        world, mapper = World(cfg), TrackMapper(cfg, synchronous=True)
+        _until(world, mapper, 1.6)
+        while world.laps < 2.1:
+            _step(world, mapper, status)
+        before = mapper.snapshot()
+        while world.laps < 3.2:
+            hint = _step(world, mapper, status)
+            assert status is TrackingStatus.TRACKING or hint is None  # no current measurement, no map either
+        after = mapper.snapshot()
+        assert (after["refinements"] > before["refinements"]) is learns
+        assert (after["rev"] > before["rev"]) is learns
+        assert mapper.road is not None
+        assert mapper.road.length == pytest.approx(world.length, rel=0.04)
+
+
+def test_refinement_is_a_weighted_average_of_the_seen_bins_only(locked: tuple[World, TrackMapper]) -> None:
+    _, mapper = locked
+    road = mapper.road
+    assert road is not None
+    n = len(road.s)
+    # Views from the first third of the lap, with a road 6 mm wider on both sides.
+    wide = LineSet.join(
+        [LineSet.from_polyline(road.center + side * (d + 0.006)[:, None] * road.normal)
+         for side, d in ((1.0, road.left), (-1.0, road.right))]
+    )
+    frames = []
+    for i in range(0, n // 3):
+        pose = np.array([*road.center[i], road.heading[i]])
+        near = np.flatnonzero(np.hypot(*(wide.xy - pose[:2]).T) < 0.15)
+        c, s = math.cos(-pose[2]), math.sin(-pose[2])
+        origin = np.array([-(c * pose[0] - s * pose[1]), -(s * pose[0] + c * pose[1]), -pose[2]])
+        frames.append(KeyFrame(0.0, 0.01 * i, pose, wide.take(near).moved(origin)))
+    new = refine_road(road, frames, 0.2)
+    grown = (new.left + new.right) - (road.left + road.right)
+    seen = slice(3, n // 3 - 3)
+    assert np.median(grown[seen]) == pytest.approx(0.012 / 2, abs=0.002)  # one old and one new lap
+    assert np.max(np.abs(grown[n // 2 : n - 5])) < 0.0015
+    assert new.laps[n // 6] == 2 and new.laps[3 * n // 4] == 1
+    again = refine_road(replace(new, laps=np.full(n, 9.0)), frames, 0.2)
+    assert np.median((again.left + again.right - new.left - new.right)[seen]) < 0.004  # older maps move less
+
+
+def test_a_long_pause_drops_the_trust(locked: tuple[World, TrackMapper], cfg: AppConfig) -> None:
+    world, mapper = locked
+    world.time += 2.0
+    assert _step(world, mapper) is None
+    assert mapper.state is MapState.RELOCKING
+    learning = TrackMapper(cfg, synchronous=True)
+    learning.update(world.lane(), 0.0, SIZE)
+    learning.note_sent(ControlCommand(50.0, 60.0))
+    learning.update(world.lane(), 5.0, SIZE)
+    assert learning.state is MapState.LEARNING and np.allclose(learning.pose, 0.0)
+
+
+# --- Fusion in the controller ------------------------------------------------------------------
+
+
+def _lane(error: float, status: TrackingStatus = TrackingStatus.TRACKING) -> LaneEstimate:
+    return LaneEstimate(
+        status=status, valid=True, lateral_error=error, curvature=0.0, confidence=1.0, lookahead_point=None,
+        centerline_points=(), roi_box=(0, 0, *SIZE), matched_scanlines=8, total_scanlines=8, profile_name="test",
+    )
+
+
+def _settled(cfg: AppConfig, lane: LaneEstimate, hint: MapHint | None) -> ControlCommand:
+    controller = PidSpeedController(replace(cfg.control, delay_comp=0.0, kd=0.0))
+    for i in range(20):
+        command = controller.compute(lane, i * DT, hint)
+    return command
+
+
+def test_the_map_only_adds_a_bounded_turn_and_never_speed(cfg: AppConfig) -> None:
+    base = _settled(cfg, _lane(0.1), None)
+    push = _settled(cfg, _lane(0.1), MapHint(100.0, 100.0, 15.0, 1.0, 0.0))
+    assert push.wheel == pytest.approx(base.wheel + 15.0)
+    slow = _settled(cfg, _lane(0.1), MapHint(base.wheel, 0.0, 15.0, 1.0, 0.0))
+    assert slow.speed < base.speed
+    assert slow.speed >= cfg.control.min_speed  # never so slow that the car stalls
+    assert _settled(cfg, _lane(0.1), MapHint(base.wheel, 100.0, 15.0, 1.0, 0.0)).speed == base.speed
+    half = _settled(cfg, _lane(0.1), MapHint(100.0, 100.0, 15.0, 0.5, 0.0))
+    assert half.wheel == pytest.approx(base.wheel + 7.5)
+
+
+def test_the_camera_wins_against_the_map(cfg: AppConfig) -> None:
+    opposite = MapHint(0.0, 10.0, 15.0, 1.0, 0.0)
+    assert _settled(cfg, _lane(0.6), opposite) == _settled(cfg, _lane(0.6), None)
+    coasting = _lane(0.1, TrackingStatus.COASTING)
+    assert _settled(cfg, coasting, MapHint(80.0, 10.0, 15.0, 1.0, 0.0)) == _settled(cfg, coasting, None)
+
+
+# --- Mini-map ----------------------------------------------------------------------------------
+
+
+def test_mini_map_is_drawn_in_one_corner(cfg: AppConfig, locked: tuple[World, TrackMapper]) -> None:
+    _, mapper = locked
+    image = np.full((360, 640, 3), 200, dtype=np.uint8)
+    lane, command = _lane(0.0), ControlCommand(50.0, 50.0)
+    for track_map in (TrackMapper(cfg).snapshot(), mapper.snapshot()):
+        renderer = OverlayRenderer(cfg.overlay)
+        plain = renderer.render(image, lane, command, fps=25.0, profile_name="x")
+        shown = renderer.render(image, lane, command, fps=25.0, profile_name="x", track_map=track_map)
+        changed = np.argwhere(np.any(plain != shown, axis=2))
+        assert changed[:, 1].min() > 0.7 * 640 and changed[:, 0].max() < 0.6 * 360
+        assert np.all(image == 200)
+    green = (shown[:, :, 1].astype(int) - shown[:, :, 2]) > 80
+    assert np.count_nonzero(green[60:]) > 50  # the racing line
+
+
+def test_with_map_mode(cfg: AppConfig) -> None:
+    base = load_config(REPO_ROOT / "config.live_v2.yaml")
+    assert base.mapping.enabled is False  # off until it was tried on the real car
+    assert with_map_mode(base, None) is base
+    assert [(m.enabled, m.assist) for m in (with_map_mode(cfg, x).mapping for x in ("off", "show", "assist"))] == [
+        (False, False), (True, False), (True, True),
+    ]
+    show = TrackMapper(with_map_mode(cfg, "show"), synchronous=True)
+    world = World(cfg)
+    assert all(hint is None for _, hint in _until(world, show, 1.8))
+    assert show.state is MapState.LOCKED
+
+
+def test_simulator_pipeline_shows_the_same_mini_map(cfg: AppConfig) -> None:
+    from autonomous_rc.core.types import FramePacket
+    from autonomous_rc.perception import LaneDetector
+    from autonomous_rc.pipeline import AutonomousPipeline
+    from conftest import make_pink_board_frame
+
+    packet = FramePacket(0.0, 0, make_pink_board_frame())
+    images = []
+    for mapper in (None, TrackMapper(cfg, synchronous=True)):
+        pipeline = AutonomousPipeline(
+            LaneDetector(cfg.perception), PidSpeedController(cfg.control), OverlayRenderer(cfg.overlay), mapper
+        )
+        images.append(pipeline.step(packet, fps=25.0).overlay_image)
+    h, w = images[0].shape[:2]
+    changed = np.argwhere(np.any(images[0] != images[1], axis=2))
+    assert len(changed) > 500
+    assert changed[:, 1].min() > 0.7 * w and changed[:, 0].max() < 0.6 * h

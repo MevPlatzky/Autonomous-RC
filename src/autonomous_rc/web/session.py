@@ -25,6 +25,7 @@ from typing import Any
 from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
+from autonomous_rc.mapping import TrackMapper, with_map_mode
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.types import LaneEstimate, SurfaceInfo, TrackingStatus
 from autonomous_rc.simulation import build_track, list_available_tracks
@@ -510,7 +511,7 @@ class DriveSession:
                 send_failures_total=getattr(backend, "send_failures_total", None),
                 timing=live.timing,
             )
-        self.publisher.publish(ViewFrame(packet, lane, command, self._fps, record_time, diag))
+        self.publisher.publish(ViewFrame(packet, lane, command, self._fps, record_time, diag, live.track_map))
 
     def _finish_recording(self) -> None:
         race = self._race
@@ -685,9 +686,11 @@ class SessionManager:
         *,
         runs_dir: Path | None = None,
         dry_run: bool = False,
+        map_mode: str | None = None,
         real_backend_factory: Callable[[AppConfig], Any] | None = None,
     ) -> None:
         self._config_path = config_path
+        self._map_mode = map_mode
         self.dry_run = dry_run
         self.runs_dir = runs_dir if runs_dir is not None else REPO_ROOT / "runs"
         self._real_backend_factory = real_backend_factory
@@ -744,7 +747,7 @@ class SessionManager:
         options = self._parse(body)
         config_path = self._resolve_config(body.get("config"))
         try:
-            cfg = load_config(config_path)
+            cfg = with_map_mode(load_config(config_path), self._map_mode)
         except (OSError, ValueError) as exc:
             raise SessionError(f"config: {exc}", 500) from exc
         with self._lock:
@@ -844,4 +847,5 @@ class SessionManager:
             PidSpeedController(cfg.control),
             speed_cap=options.speed_cap,
             pause_on_lost=options.pause_on_lost and options.mode == "real",
+            mapper=TrackMapper(cfg) if cfg.mapping.enabled else None,
         )

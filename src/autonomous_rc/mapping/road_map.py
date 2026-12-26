@@ -29,6 +29,8 @@ _CLOSE_MIN_BEND = math.radians(45.0)  # a straight overlap does not tell where a
 _CLOSE_MAX_BEND_RMS = math.radians(11.0)
 _CLOSE_MAX_WIDTH_RMS_M = 0.02
 _CLOSE_MIN_INLIERS = 0.6
+_MAX_LAP_WEIGHT = 3.0  # older laps together never count more than this many
+_MAX_LAP_CHANGE_M = 0.01  # largest border shift one lap may claim
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,7 @@ class RoadMap:
     s: np.ndarray
     length: float
     closed: bool
+    laps: np.ndarray  # how many clean laps stand behind each bin
 
     @property
     def left_border(self) -> np.ndarray:
@@ -117,6 +120,55 @@ def build_road(frames: Sequence[KeyFrame], bin_m: float, *, closed: bool, max_ra
         s=s[: len(path)],
         length=float(s[-1]),
         closed=closed,
+        laps=np.ones(len(path)),
+    )
+
+
+def refine_road(road: RoadMap, frames: Sequence[KeyFrame], max_range_m: float) -> RoadMap:
+    """Average the views of one more lap into the closed road, bin by bin.
+
+    `frames` are only the clean ones (the lane tracked and the borders in agreement with the map).
+    Bins they did not see keep their old value, so a bad stretch teaches nothing. The weight of the
+    old value is the number of clean laps behind it, capped so that the map keeps adapting.
+    """
+    if len(frames) < 5:
+        return road
+    views = [f.view.moved(f.pose) for f in frames]
+    counts = np.array([len(v) for v in views])
+    if counts.sum() < 20:
+        return road
+    distance = np.concatenate([np.hypot(*f.view.xy.T) for f in frames])
+    owner = np.repeat(np.array([f.pose[:2] for f in frames]), counts, axis=0)
+    bin_m = road.length / len(road.s)
+    seen = _border_offsets(
+        road.center, road.normal, LineSet.join(views), distance, owner, bin_m, max_range_m, road.closed
+    )
+    old_weight = np.minimum(road.laps, _MAX_LAP_WEIGHT)
+    fused, inferred = [], []
+    for old, new, guessed in zip((road.left, road.right), seen, (road.left_inferred, road.right_inferred)):
+        found = np.isfinite(new)
+        change = np.where(found, np.nan_to_num(new) - old, 0.0)
+        # A guessed border gives way to the first real view of it; a seen one moves in small steps.
+        step = np.where(guessed, change, np.clip(change, -_MAX_LAP_CHANGE_M, _MAX_LAP_CHANGE_M) / (old_weight + 1.0))
+        fused.append(smooth(_median_filter(old + step, 1, road.closed), 1, closed=road.closed))
+        inferred.append(guessed & ~found)
+    left, right = fused
+    center = road.center + smooth(0.5 * (left - right), 1, closed=road.closed)[:, None] * road.normal
+    half = 0.5 * (left + right)
+    step_m = np.hypot(*np.diff(np.vstack([center, center[:1]]), axis=0).T)
+    s = np.concatenate([[0.0], np.cumsum(step_m)])
+    clean = np.isfinite(seen[0]) | np.isfinite(seen[1])
+    return RoadMap(
+        center=center,
+        normal=_left_normals(center, road.closed),
+        left=half,
+        right=half.copy(),
+        left_inferred=inferred[0],
+        right_inferred=inferred[1],
+        s=s[: len(center)],
+        length=float(s[-1]),
+        closed=road.closed,
+        laps=np.where(clean, road.laps + 1.0, road.laps),
     )
 
 

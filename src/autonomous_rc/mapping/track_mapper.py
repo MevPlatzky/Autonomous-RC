@@ -29,7 +29,15 @@ from autonomous_rc.mapping.geometry import (
     wrap_angle,
 )
 from autonomous_rc.mapping.planner import RacingPlan, plan_line
-from autonomous_rc.mapping.road_map import KeyFrame, RoadMap, border_lines, build_road, close_loop, find_closure
+from autonomous_rc.mapping.road_map import (
+    KeyFrame,
+    RoadMap,
+    border_lines,
+    build_road,
+    close_loop,
+    find_closure,
+    refine_road,
+)
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 
 _KEYFRAME_M = 0.01
@@ -49,6 +57,13 @@ _MAX_JUMP_M, _MAX_JUMP_RAD = 0.02, math.radians(12.0)
 _BAD_FRAMES, _BAD_WINDOW = 4, 6  # this many contradictions in the last frames drop the map
 _BLIND_M = 0.15  # driving farther than this without seeing a border also drops it
 _RELOCK_M = 0.08  # consistent driving needed before the map is trusted again
+_RELOCK_ONCE_M = 0.02  # the same after a single contradicting picture
+_TRUST_M = 0.06  # driven distance over which the influence of the map fades in
+_BLIND_TRUST_M = 0.10  # and out again while no border is in view
+_SCALE_DISTANCE_M = 0.5  # driven distance over which the real speed is averaged
+_MIN_SCALE, _MAX_SCALE = 0.7, 1.3
+_MAX_GAP_S = 0.6  # longer pauses between two pictures break the odometry
+_MIN_CLEAN_SHARE = 0.3  # a lap with fewer clean views than this teaches nothing
 _SEARCH_M = 0.25  # lost for longer than this: search the whole lap for the current view
 _MAX_POLYLINE = 160
 
@@ -61,11 +76,12 @@ class MapState(str, Enum):
 
 @dataclass(frozen=True)
 class MapHint:
-    """Advice for the controller; the camera-only command stays the reference."""
+    """Feedforward for the controller; what the current picture asks for stays the reference."""
 
     wheel: float  # percent that follows the racing line from where the command takes effect
-    speed: float  # planned throttle, percent
+    speed_limit: float  # planned throttle, percent: the map may slow the car down, never speed it up
     authority: float  # how far (wheel percent) the camera-only command may be changed
+    weight: float  # [0, 1] trust in the map; 0 as soon as the camera contradicts it
     line_offset_m: float  # racing line relative to the lane centre here, > 0 left
 
 
@@ -86,6 +102,13 @@ class _LapResult:
     transform: np.ndarray
     lap_end_s: float
     scale: float
+
+
+@dataclass(frozen=True)
+class _JobResult:
+    draft: RoadMap | None = None
+    lap: _LapResult | None = None
+    refined: _LockedTrack | None = None
 
 
 class TrackMapper:
@@ -142,7 +165,7 @@ class TrackMapper:
         """Forget everything (called on START)."""
         with self._lock:
             self._generation += 1  # a result of a running background job becomes worthless
-            self._result: tuple[RoadMap | None, _LapResult | None] | None = None
+            self._result: _JobResult | None = None
         self._busy = False
         self._state = MapState.LEARNING
         self._car = CarModel(self._params)
@@ -154,6 +177,8 @@ class TrackMapper:
         self._start_time = 0.0
         self._noted = False
         self._frames: list[KeyFrame] = []
+        self._clean: list[KeyFrame] = []  # trustworthy views of the running lap
+        self._lap_views = 0
         self._recent: deque[LineSet] = deque(maxlen=_RECENT_VIEWS)
         self._built_at = 0.0
         self._draft: RoadMap | None = None
@@ -165,7 +190,10 @@ class TrackMapper:
         self._bad: deque[bool] = deque(maxlen=_BAD_WINDOW)
         self._blind_m = 0.0
         self._consistent_m = 0.0
+        self._relock_m = _RELOCK_M
+        self._trust = 0.0
         self._lost_m = 0.0
+        self._refinements = 0
         self._revision = 0
         self._geometry: dict[str, Any] = _empty_geometry()
         self._publish()
@@ -188,6 +216,8 @@ class TrackMapper:
         image: np.ndarray | None = None,
     ) -> MapHint | None:
         """Process one picture; frame_size is (width, height). Returns a hint only while LOCKED."""
+        if self._last_time is not None and timestamp - self._last_time > _MAX_GAP_S:
+            self._interrupt()
         if self._last_time is None:
             self._start_time = self._lap_start = timestamp
         self._last_time, self._noted = timestamp, False
@@ -197,6 +227,8 @@ class TrackMapper:
         placed = self._pose[2]
         view = self._view(lane, frame_size)
         if self._track is None:
+            if lane.status is not TrackingStatus.TRACKING:
+                view = LineSet.empty()  # the map is built from clean views only
             self._learn(view, timestamp, distance, motion_covariance)
         else:
             self._localize(self._track, lane, view, timestamp, distance, motion_covariance)
@@ -204,9 +236,20 @@ class TrackMapper:
         turned = self._pose[2] - before
         if distance > 0.0 and abs(self._pose[2] - placed) < _MAX_JUMP_RAD:
             self._learn_trim(turned, modelled_turn)
-        hint = self._hint(self._track, timestamp) if self._track and self._state is MapState.LOCKED else None
+        trusted = self._state is MapState.LOCKED and self._trust > 0.0 and lane.status is TrackingStatus.TRACKING
+        hint = self._hint(self._track, timestamp) if self._track is not None and trusted else None
         self._publish()
-        return hint
+        return hint if self._cfg.assist else None
+
+    def _interrupt(self) -> None:
+        """The video stood still, so the distance driven meanwhile is unknown."""
+        if self._track is None:
+            self.reset()
+            return
+        self._state = MapState.RELOCKING
+        self._trust = self._consistent_m = self._lost_m = 0.0
+        self._relock_m = _RELOCK_M
+        self._covariance = np.diag([0.05**2, 0.05**2, 0.2**2])
 
     def snapshot(self) -> dict[str, Any]:
         """State for the UI. Geometry lists are shared, so treat the result as read-only."""
@@ -271,36 +314,39 @@ class TrackMapper:
             frames = list(self._frames)
             self._run(lambda: self._build(frames))
 
-    def _build(self, frames: list[KeyFrame]) -> tuple[RoadMap | None, _LapResult | None]:
+    def _build(self, frames: list[KeyFrame]) -> _JobResult:
         """Background: rebuild the road so far and look for the end of the first lap."""
         cfg = self._cfg
         draft = build_road(frames, cfg.bin_m, closed=False, max_range_m=cfg.max_range_m)
         if draft is None or draft.length < cfg.min_lap_m:
-            return draft, None
+            return _JobResult(draft)
         closure = find_closure(draft, frames, cfg.min_lap_m)
         if closure is None:
-            return draft, None
+            return _JobResult(draft)
         lap = close_loop(frames, closure)
         road = build_road(lap.frames, cfg.bin_m, closed=True, max_range_m=cfg.max_range_m)
         if road is None:
-            return draft, None
-        track = _LockedTrack(
+            return _JobResult(draft)
+        return _JobResult(draft, _LapResult(self._plan(road), lap.transform, lap.end_s, lap.scale))
+
+    def _plan(self, road: RoadMap) -> _LockedTrack:
+        cfg = self._cfg
+        return _LockedTrack(
             road=road,
             plan=plan_line(road, self._params, cfg),
             borders=border_lines(road),
             border_s=np.concatenate([road.s[~road.left_inferred], road.s[~road.right_inferred]]),
             corridor=road.usable(0.5 * cfg.car_width_m + cfg.safety_margin_m),
         )
-        return draft, _LapResult(track, lap.transform, lap.end_s, lap.scale)
 
-    def _run(self, job: Callable[[], tuple[RoadMap | None, _LapResult | None]]) -> None:
+    def _run(self, job: Callable[[], _JobResult]) -> None:
         generation = self._generation
 
         def work() -> None:
             try:
                 result = job()
             except (ValueError, IndexError, np.linalg.LinAlgError):
-                result = (None, None)  # degenerate geometry: keep learning
+                result = _JobResult()  # degenerate geometry: keep what is known
             with self._lock:
                 if generation == self._generation:
                     self._result = result
@@ -319,7 +365,10 @@ class TrackMapper:
         if result is None:
             return
         self._busy = False
-        draft, lap = result
+        if result.refined is not None:
+            self._adopt(result.refined)
+            return
+        draft, lap = result.draft, result.lap
         if draft is not None:
             self._draft = draft
         if lap is None:
@@ -327,7 +376,7 @@ class TrackMapper:
                 self._set_geometry(draft, None)
             return
         self._pose = apply_transform(lap.transform, self._pose)
-        self._scale = lap.scale
+        self._scale = min(_MAX_SCALE, max(_MIN_SCALE, lap.scale))
         self._covariance = np.diag([0.01**2, 0.01**2, 0.05**2])
         # The start line was passed before the lap was recognised: look its time up.
         s = [f.s for f in self._frames]
@@ -342,6 +391,30 @@ class TrackMapper:
         self._set_geometry(lap.track.road, lap.track)
 
     # --- Following laps -------------------------------------------------------------------
+
+    def _adopt(self, track: _LockedTrack) -> None:
+        """Switch to the refined map; only the length of the lap changes a little."""
+        laps = math.floor(self._progress / self._track.road.length) if self._track is not None else 1
+        self._track = track
+        here = self._locate(track.road, None)[0]
+        self._progress = laps * track.road.length + here
+        self._refinements += 1
+        self._set_geometry(track.road, track)
+
+    def _remember(self, timestamp: float, view: LineSet, clean: bool) -> None:
+        """Collect the views of this lap that may correct the map at the end of it."""
+        if self._clean and self._travel - self._clean[-1].s < _KEYFRAME_M:
+            return
+        self._lap_views += 1
+        if clean:
+            self._clean.append(KeyFrame(timestamp, self._travel, self._pose.copy(), view))
+
+    def _reinforce(self, road: RoadMap) -> None:
+        frames, views = self._clean, self._lap_views
+        self._clean, self._lap_views = [], 0
+        if self._busy or len(frames) < max(5, _MIN_CLEAN_SHARE * views):
+            return
+        self._run(lambda: _JobResult(refined=self._plan(refine_road(road, frames, self._cfg.max_range_m))))
 
     def _locate(self, road: RoadMap, near_s: float | None) -> tuple[float, float]:
         """(s, metres left of the lane centre) of the pose, searched near `near_s` if given."""
@@ -382,29 +455,45 @@ class TrackMapper:
         self._last_match = (match.points, match.inlier_ratio, match.rms_m, *jump)
         agrees = match.points >= 6 and match.inlier_ratio >= _MIN_INLIERS and match.rms_m <= _MAX_RMS_M
         sudden = math.hypot(jump[0], jump[1]) > _MAX_JUMP_M or abs(jump[2]) > _MAX_JUMP_RAD
+        lost = lane.status is TrackingStatus.LOST
+        bad = lost or sudden or (match.points >= 6 and not agrees)
         if agrees:
+            if not sudden and distance > 0.0:
+                along = float(jump[0] * math.cos(self._pose[2]) + jump[1] * math.sin(self._pose[2]))
+                scale = self._scale * (1.0 + along / _SCALE_DISTANCE_M)
+                self._scale = max(_MIN_SCALE, min(_MAX_SCALE, scale))
             self._pose, self._covariance = match.pose, match.covariance
             self._blind_m = 0.0
         else:
             self._blind_m += distance
-        lost = lane.status is TrackingStatus.LOST
-        self._bad.append(lost or sudden or (match.points >= 6 and not agrees))
+        self._bad.append(bad)
+        if bad:  # the camera wins at once, not after a vote
+            self._trust = 0.0
+        elif agrees and self._state is MapState.LOCKED:
+            self._trust = min(1.0, self._trust + distance / _TRUST_M)
+        else:
+            self._trust = max(0.0, self._trust - distance / _BLIND_TRUST_M)
 
         s, _ = self._locate(road, here)
         self._progress += (s - here + 0.5 * road.length) % road.length - 0.5 * road.length
         if self._state is MapState.LOCKED:
-            if sum(self._bad) >= _BAD_FRAMES or self._blind_m > _BLIND_M:
+            if bad or self._blind_m > _BLIND_M:
                 self._state = MapState.RELOCKING
                 self._consistent_m = self._lost_m = 0.0
+                self._relock_m = _RELOCK_ONCE_M
         else:
             self._lost_m += distance
             self._consistent_m = self._consistent_m + distance if agrees and not lost and not sudden else 0.0
-            if self._consistent_m >= _RELOCK_M:
+            if sum(self._bad) >= _BAD_FRAMES or self._blind_m > _BLIND_M:
+                self._relock_m = _RELOCK_M
+            if self._consistent_m >= self._relock_m:
                 self._state = MapState.LOCKED
                 self._bad.clear()
             elif self._lost_m > _SEARCH_M:
                 self._lost_m = 0.0
                 self._search(track, view)
+        settled = self._state is MapState.LOCKED and self._trust >= 1.0
+        self._remember(timestamp, view, settled and agrees and lane.status is TrackingStatus.TRACKING)
         self._count_lap(road, timestamp)
 
     def _count_lap(self, road: RoadMap, timestamp: float) -> None:
@@ -412,6 +501,7 @@ class TrackMapper:
         if self._state is MapState.LOCKED and self._progress >= (self.laps + 1) * road.length:
             self._lap_times.append(timestamp - self._lap_start)
             self._lap_start = timestamp
+            self._reinforce(road)
 
     def _search(self, track: _LockedTrack, view: LineSet) -> None:
         """Lost for a while: try the current view everywhere on the lap and take a clear winner."""
@@ -463,8 +553,9 @@ class TrackMapper:
         wheel = 50.0 + 50.0 * max(-1.0, min(1.0, lock)) + self._car.trim
         return MapHint(
             wheel=max(0.0, min(100.0, wheel)),
-            speed=float(plan.throttle[i]),
+            speed_limit=float(plan.throttle[i]),
             authority=self._cfg.wheel_authority,
+            weight=self._trust,
             line_offset_m=float(plan.offset[i]),
         )
 
@@ -474,6 +565,7 @@ class TrackMapper:
         length = self._track.road.length if self._track is not None else 0.0
         status = {
             "enabled": self._cfg.enabled,
+            "assist": self._cfg.assist,
             "state": self._state.value,
             "laps": self.laps,
             "lap_times": [round(t, 2) for t in self._lap_times],
@@ -481,6 +573,8 @@ class TrackMapper:
             "pose": [round(float(v), 3) for v in self._pose],
             "speed": round(self._car.speed * self._scale, 3),
             "closed": self._track is not None,
+            "trust": round(self._trust, 2) if self._state is MapState.LOCKED else 0.0,
+            "refinements": self._refinements,
         }
         with self._lock:
             self._status = status
