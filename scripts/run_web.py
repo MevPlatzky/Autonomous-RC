@@ -33,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         default=None,
-        help="Config YAML (default: config.live_v2.yaml, else live_v1, else config.night.yaml, else config.tuned.yaml).",
+        help="Config YAML (default: config.live_v3.yaml, else live_v2, live_v1, else config.night.yaml, else config.tuned.yaml).",
     )
     parser.add_argument("--runs-dir", type=Path, default=None, help="Recordings folder (default: runs/).")
     parser.add_argument(

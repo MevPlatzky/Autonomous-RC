@@ -34,7 +34,14 @@ from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.core.types import FramePacket
 from autonomous_rc.perception import lane_detector
 
-CONFIG_ORDER = ("config.live_v2.yaml", "config.live_v1.yaml", "config.night.yaml", "config.tuned.yaml", "config.yaml")
+CONFIG_ORDER = (
+    "config.live_v3.yaml",
+    "config.live_v2.yaml",
+    "config.live_v1.yaml",
+    "config.night.yaml",
+    "config.tuned.yaml",
+    "config.yaml",
+)
 OVERHEAD_EXTS = {".mp4", ".mov", ".m4v", ".avi", ".mkv", ".webm"}
 
 STALL_S = 0.15  # longer frame intervals count as a stream stall

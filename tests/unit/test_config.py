@@ -259,7 +259,7 @@ def test_night_configs_keep_the_calibrated_car(repo_root: Path, name: str) -> No
     assert 0.3 <= night.control.lost_hold_s <= 0.6
 
 
-@pytest.mark.parametrize("name", ["config.live_v1.yaml", "config.live_v2.yaml"])
+@pytest.mark.parametrize("name", ["config.live_v1.yaml", "config.live_v2.yaml", "config.live_v3.yaml"])
 def test_live_profile_loads_with_the_measured_car_and_untouched_calibration(repo_root: Path, name: str) -> None:
     live, base = load_config(repo_root / name), load_config(repo_root / "config.tuned.yaml")
     assert (live.steering, live.throttle, live.safety, live.protocol) == (
@@ -284,7 +284,11 @@ def test_out_of_range_delay_compensation_is_rejected(repo_root: Path, tmp_path: 
 
 
 @pytest.mark.parametrize(
-    "name", ["config.yaml", "config.tuned.yaml", "config.night.yaml", "config.live_v1.yaml", "config.live_v2.yaml"]
+    "name",
+    [
+        "config.yaml", "config.tuned.yaml", "config.night.yaml",
+        "config.live_v1.yaml", "config.live_v2.yaml", "config.live_v3.yaml",
+    ],
 )
 def test_old_files_get_the_stall_rules_and_single_thread_decoding(repo_root: Path, name: str) -> None:
     cfg = load_config(repo_root / name)

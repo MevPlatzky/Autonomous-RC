@@ -276,7 +276,7 @@ def test_config_is_chosen_per_session_from_a_fixed_list(serve: Callable[..., Api
     info = api.get("/api/info")[1]
     assert info["config"] == "config.tuned.yaml"
     listed = {c["name"]: c["experimental"] for c in info["configs"]}
-    live = [name for name in ("config.live_v2.yaml", "config.live_v1.yaml") if name in listed]  # optional files
+    live = [name for name in ("config.live_v3.yaml", "config.live_v2.yaml", "config.live_v1.yaml") if name in listed]  # optional files
     assert info["configs"][: len(live)] == [{"name": name, "experimental": False} for name in live]
     for name in live:
         del listed[name]
@@ -723,7 +723,9 @@ def test_gallery_lists_plays_and_survives_corrupt_files(serve: Callable[..., Api
 
 def test_default_config_prefers_live_then_night_then_tuned(tmp_path: Path) -> None:
     assert default_config_path(tmp_path).name == "config.tuned.yaml"
-    for name in ("config.tuned.yaml", "config.night.yaml", "config.live_v1.yaml", "config.live_v2.yaml"):
+    for name in (
+        "config.tuned.yaml", "config.night.yaml", "config.live_v1.yaml", "config.live_v2.yaml", "config.live_v3.yaml",
+    ):
         (tmp_path / name).write_text("")
         assert default_config_path(tmp_path).name == name
 
