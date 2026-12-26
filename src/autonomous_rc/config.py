@@ -182,6 +182,7 @@ class ControlConfig:
     delay_comp: float = 0.0
     plant_delay_s: float = 0.26  # command -> first visible reaction in the video
     plant_steer_tau_s: float = 0.25  # first-order lag of the front wheels
+    plant_speed_tau_s: float = 0.32  # first-order lag of the speed
     plant_speed_mps: float = 0.439  # speed per 100% throttle before friction
     plant_static_drag_mps: float = 0.067
     plant_steer_drag_mps: float = 0.094  # speed lost at full steering lock
@@ -939,6 +940,7 @@ def _parse_control(raw: dict[str, Any]) -> ControlConfig:
         ("delay_comp", 0.0, 1.5),
         ("plant_delay_s", 0.0, 1.0),
         ("plant_steer_tau_s", 0.0, 1.0),
+        ("plant_speed_tau_s", 0.0, 3.0),
         ("plant_speed_mps", 0.0, 3.0),
         ("plant_static_drag_mps", 0.0, 1.0),
         ("plant_steer_drag_mps", 0.0, 1.0),

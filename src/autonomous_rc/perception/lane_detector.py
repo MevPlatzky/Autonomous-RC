@@ -157,6 +157,9 @@ _PATH_MAX_AGE = 5  # frames a path stays usable while no dash confirms it
 _PATH_MIN_ALIGN = 0.5  # cosine of the sharpest bend between a dash and the next one
 _PIECE_MAX_DY_PX = 5  # row offset up to which a blob beside a border end belongs to that border
 _DASH_MIN_HALF_Z = 0.12  # a shorter blob has no reliable direction
+_WALL_MIN_X = 0.1  # how far past the picture centre a border must be to count as driven at
+_WALL_MIN_SLOPE = 0.15  # a border square across the view does not tell which way to turn
+_WALL_MIN_ERROR = 0.5  # only a turn that is already under way is protected
 _NOMINAL_DT_S = 0.04
 _MAX_DT_S = 0.25
 _EDGE_Z = 2.5  # borders within this range contribute to the edge push
@@ -704,6 +707,37 @@ class LaneDetector:
             else:
                 joined.append(rail)
         return joined
+
+    def _wall_side(self, rails: list[np.ndarray], roi_w: int, roi_h: int) -> float:
+        """+1/-1 while the car turns right/left away from a border that already passed the picture centre.
+
+        In a turn taken too wide, the outer border slides across the view to the inner side. Judged by
+        its picture position alone it is then the opposite border, and would push the car over itself.
+        """
+        turn = self._smoothed_error
+        if abs(turn) < _WALL_MIN_ERROR:
+            return 0.0
+        kernel = np.ones(5) / 5.0
+        best, side = _EDGE_Z, 0.0
+        for rail in rails:
+            # Where the bottom row cuts a thick line, its lowest pixels say nothing about its direction.
+            rail = rail[rail[:, 1] < roi_h - 2]
+            if len(rail) < 8:
+                continue
+            gx, gz = self._to_ground(rail[:, 0], rail[:, 1], roi_w, roi_h)
+            gx, gz = np.convolve(gx, kernel, mode="valid"), np.convolve(gz, kernel, mode="valid")
+            near = int(np.argmin(np.hypot(gx, gz)))
+            if gz[near] >= best:
+                continue
+            tx, tz = float(np.gradient(gx)[near]), float(np.gradient(gz)[near])
+            norm = max(math.hypot(tx, tz), 1e-6)
+            normal_x, normal_z = -tz / norm, tx / norm
+            if normal_x * gx[near] + normal_z * gz[near] > 0.0:  # make it point to the car's side
+                normal_x = -normal_x
+            best = float(gz[near])
+            toward = math.copysign(1.0, turn)
+            side = toward if toward * normal_x > _WALL_MIN_SLOPE and toward * gx[near] > _WALL_MIN_X else 0.0
+        return side
 
     def _path_from_rail(
         self, rails: list[np.ndarray], roi_w: int, roi_h: int
@@ -1303,6 +1337,11 @@ class LaneDetector:
             if chained is not None:
                 heading, far_heading = chained
                 turn_in -= self._cfg.wide_entry_bias * float(np.clip(far_heading - heading, -1.0, 1.0))
+        wall = self._wall_side(rails, roi_w, roi_h) if self._has_lock else 0.0
+        if wall != 0.0:
+            # Neither the border's place in the picture nor a dash seen beyond it may undo the turn.
+            edge_bias, turn_in, preview_turn = wall * self._cfg.edge_bias_max, 0.0, 1.0
+            heading = wall if heading * wall <= 0.0 else heading
         self._smoothed_heading += _HEADING_ALPHA * (heading - self._smoothed_heading)
         self._smoothed_bias += _BIAS_ALPHA * (edge_bias - self._smoothed_bias)
         self._smoothed_turn_in += _TURN_IN_ALPHA * (turn_in - self._smoothed_turn_in)

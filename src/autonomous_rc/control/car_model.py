@@ -9,7 +9,6 @@ from typing import NamedTuple
 
 from autonomous_rc.config import ControlConfig
 
-_SPEED_TAU_S = 0.32  # measured speed response of the real car
 _MAX_STEP_S = 0.04
 
 
@@ -24,7 +23,7 @@ class CarParams:
     steer_drag_mps: float  # speed lost at full steering lock
     curvature_left: float  # 1/m
     curvature_right: float
-    speed_tau_s: float = _SPEED_TAU_S
+    speed_tau_s: float = 0.32
 
     @classmethod
     def from_control(cls, cfg: ControlConfig) -> CarParams:
@@ -36,6 +35,7 @@ class CarParams:
             steer_drag_mps=cfg.plant_steer_drag_mps,
             curvature_left=cfg.plant_curvature_left,
             curvature_right=cfg.plant_curvature_right,
+            speed_tau_s=cfg.plant_speed_tau_s,
         )
 
 

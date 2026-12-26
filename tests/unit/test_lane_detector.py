@@ -384,6 +384,69 @@ def test_path_survives_the_near_dash_leaving_the_view() -> None:
         assert errors[-1] > errors[5]
 
 
+def _outer_border_frame(t: float) -> np.ndarray:
+    """Geometry measured in live_20261225_134643 at 39.4-41.3 s, as (x, z) in camera heights.
+
+    A right turn taken too wide: the outer (left) border slides across the view; t = 0..4.
+    """
+    border = np.array(
+        [
+            [(-2.05, 1.62), (-1.01, 1.76), (-0.41, 1.81), (0.23, 1.86), (0.91, 1.94), (1.76, 2.15), (2.97, 2.54)],
+            [(-1.76, 1.32), (-0.84, 1.38), (-0.37, 1.43), (0.13, 1.53), (0.74, 1.70), (1.61, 2.05), (3.24, 2.86)],
+            [(0.08, 1.27), (0.25, 1.33), (0.42, 1.43), (0.63, 1.56), (0.91, 1.74), (1.25, 1.96), (1.70, 2.25)],
+            [(0.23, 1.25), (0.35, 1.33), (0.49, 1.42), (0.67, 1.53), (0.89, 1.70), (1.15, 1.88), (1.96, 2.50)],
+            [(0.45, 1.20), (0.60, 1.30), (0.82, 1.46), (0.97, 1.58), (1.16, 1.72), (1.38, 1.88), (1.67, 2.11)],
+        ]
+    )
+    beyond = np.array(  # dashes of another part of the track, on the far side of the border
+        [
+            [(-0.60, 4.27), (0.10, 4.27)],
+            [(-1.90, 3.94), (-1.10, 3.94)],
+            [(-3.22, 3.53), (-2.52, 3.68)],
+            [(-3.60, 3.41), (-2.92, 3.56)],
+            [(-3.64, 3.35), (-3.03, 3.45)],
+        ]
+    )
+    k = min(int(t), 3)
+    frame = np.full((360, 640, 3), _PINK, dtype=np.uint8)
+    frame[:200] = (110, 120, 130)
+    for shape, width in ((border, 7), (beyond, 4)):
+        ground = shape[k] + (t - k) * (shape[k + 1] - shape[k])
+        focal = 0.383 * 640
+        pts = np.column_stack([320 + focal * ground[:, 0] / ground[:, 1], 0.47 * 360 + focal / ground[:, 1]])
+        cv2.polylines(frame, [np.rint(pts).astype(np.int32).reshape(-1, 1, 2)], False, _INK_ON_PINK, width)
+    return frame
+
+
+def test_outer_border_sliding_across_the_view_does_not_undo_the_turn() -> None:
+    """Regression (live run, 40.6 s): the wheel left full lock and the car drove over the outer border.
+
+    Past the picture centre the outer border was taken for the inner one, so it pushed the car
+    toward itself, and the lane heading was read from dashes on its far side.
+    """
+    cfg = load_config(REPO_ROOT / "config.live_v2.yaml").perception
+    for flip, side in ((False, 1.0), (True, -1.0)):
+        detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
+        frames = [_hairpin_frame()] * 10 + [_outer_border_frame(4.0 * i / 45) for i in range(46)]
+        for i, frame in enumerate(frames):
+            est = detector.detect(FramePacket(i * 0.04, i, frame[:, ::-1].copy() if flip else frame))
+            if i > 14:
+                assert side * est.lateral_error > 0.5, i
+                assert side * est.preview_heading > 0.5, i
+        assert side * est.edge_bias > 0.0
+
+
+def test_wall_guard_ignores_the_inner_corner(default_config: AppConfig) -> None:
+    """The inner border of the turn passes the centre too; it must not steer the car over the corner."""
+    detector = LaneDetector(default_config.perception, profile_name="pink_board_black_dash")
+    v = np.arange(84.0, 30.0, -1.0)
+    inner_left = np.column_stack([185.0 - 0.02 * (84.0 - v) ** 2, v])  # starts at the centre, bends left
+    detector._smoothed_error = 0.9  # the dashes are to the right
+    assert detector._wall_side([inner_left], 360, 85) == 0.0
+    detector._smoothed_error = 0.1
+    assert detector._wall_side([inner_left], 360, 85) == 0.0
+
+
 def test_error_rate_limit_only_slows_the_output(default_config: AppConfig) -> None:
     cfg = replace(
         default_config.perception, gating_width_ratio=0.7, max_err_jump=1.0, reacquire_confirm_frames=1, ema_alpha=0.9
@@ -588,6 +651,27 @@ def test_moving_a_trusted_car_to_another_track_is_noticed(default_config: AppCon
     lifted = np.full((360, 640, 3), 90, dtype=np.uint8)
     _auto_run(detector, lifted, 70, 20)
     assert _auto_run(detector, make_dark_mat_frame(), 10, 90)[-1] == "auto:dark"
+
+
+@pytest.mark.parametrize("phase", range(5))
+def test_trusted_surface_flips_in_the_same_time_although_few_frames_are_scored(phase: int) -> None:
+    from autonomous_rc.perception.lane_detector import _SURFACE_FLIP_FRAMES_TRUSTED, _SurfaceClassifier
+
+    surface, scored = _SurfaceClassifier(), 0
+
+    def feed(score: float) -> bool:
+        nonlocal scored
+        due = surface.due(tracked=True)
+        scored += due
+        return surface.update(score if due else None, tracked=True)
+
+    for _ in range(11 + phase):
+        feed(1.0)
+    assert surface.trusted
+    scored = 0
+    frames = next(n for n in range(1, 400) if feed(-1.0))
+    assert _SURFACE_FLIP_FRAMES_TRUSTED - 5 < frames <= _SURFACE_FLIP_FRAMES_TRUSTED
+    assert scored == 10
 
 
 def test_gaps_between_dashes_do_not_keep_a_wrong_surface_alive() -> None:
