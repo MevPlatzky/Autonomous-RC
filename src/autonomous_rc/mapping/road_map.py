@@ -344,6 +344,9 @@ class ClosedLap:
     end_s: float  # driven distance at which the start was passed again
     scale: float  # factor by which odometry distances have to be multiplied
     transform: np.ndarray  # moves the latest poses into the closed map
+    yaw_gap: float  # rad, what the odometry was off by at the start line: it is spread over the lap
+    position_gap_m: float
+    raw_scale: float  # scale before it was limited
 
 
 def close_loop(frames: Sequence[KeyFrame], closure: Closure) -> ClosedLap:
@@ -364,7 +367,8 @@ def close_loop(frames: Sequence[KeyFrame], closure: Closure) -> ClosedLap:
 
     circle = closure.yaw_turns * 2.0 * math.pi
     missing = closure.transform[2] + circle  # yaw to add over the lap
-    scale = float(np.clip(circle / (circle - missing), 0.8, 1.25))
+    raw_scale = circle / (circle - missing)
+    scale = float(np.clip(raw_scale, 0.8, 1.25))
     share = np.clip(s / max(s[end], 1e-6), 0.0, 1.0)
     turn = 0.5 * (share[1:] + share[:-1]) * missing
     step = scale * np.diff(poses[: , :2], axis=0)
@@ -377,7 +381,15 @@ def close_loop(frames: Sequence[KeyFrame], closure: Closure) -> ClosedLap:
     miss = back[end, :2] - fixed[end, :2]
     fixed[:, :2] += share[:, None] * miss
     lap = [KeyFrame(f.time, f.s, p, f.view) for f, p in zip(frames[: end + 1], fixed[: end + 1])]
-    return ClosedLap(lap, float(s[end]), scale, transform_between(poses[-1], fixed[-1]))
+    return ClosedLap(
+        frames=lap,
+        end_s=float(s[end]),
+        scale=scale,
+        transform=transform_between(poses[-1], fixed[-1]),
+        yaw_gap=float(missing),
+        position_gap_m=float(np.hypot(*(back[end, :2] - poses[end, :2]))),
+        raw_scale=float(raw_scale),
+    )
 
 
 def lane_curvature(road: RoadMap) -> np.ndarray:

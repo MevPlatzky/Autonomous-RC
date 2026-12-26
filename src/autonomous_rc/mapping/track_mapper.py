@@ -10,6 +10,7 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from enum import Enum
+import logging
 import math
 import threading
 from typing import Any
@@ -29,6 +30,7 @@ from autonomous_rc.mapping.geometry import (
 )
 from autonomous_rc.mapping.planner import RacingPlan, plan_line
 from autonomous_rc.mapping.road_map import (
+    ClosedLap,
     KeyFrame,
     RoadMap,
     border_lines,
@@ -38,6 +40,8 @@ from autonomous_rc.mapping.road_map import (
     refine_road,
 )
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
+
+LOG = logging.getLogger(__name__)
 
 _KEYFRAME_M = 0.01
 _RECENT_VIEWS = 30  # views that a new picture is compared with while the map is not closed
@@ -102,9 +106,19 @@ class _LapResult:
     """What the background worker found: the closed track and how to move the live pose onto it."""
 
     track: _LockedTrack
-    transform: np.ndarray
-    lap_end_s: float
+    lap: ClosedLap
+
+
+@dataclass(frozen=True)
+class ClosureQuality:
+    """How far the first lap missed its own start before the error was spread over the map."""
+
+    timestamp: float  # clock of the pictures, the moment the map was LOCKED
+    angle_deg: float  # > 0: the odometry has to turn farther left
+    pos_cm: float
     scale: float
+    steer_center: float  # wheel percent, as learned during that lap
+    problems: tuple[str, ...]  # limits that were exceeded; empty: the map may assist
 
 
 @dataclass(frozen=True)
@@ -125,6 +139,9 @@ class TrackMapper:
         self._focal = self._cfg.focal_ratio or config.perception.focal_ratio
         self._camera_height = self._cfg.camera_height_m or config.simulation.camera_height_m
         self._params = self._car_params(config, self._cfg)
+        # The simulated car is the measured car, so its steering centre is the one place to calibrate.
+        center = config.simulation.steer_center_error_pct
+        self._initial_trim = max(-_MAX_TRIM, min(_MAX_TRIM, center))
         self._synchronous = synchronous
         self._lock = threading.Lock()  # guards the snapshot fields and the worker result
         self._worker: threading.Thread | None = None
@@ -172,6 +189,8 @@ class TrackMapper:
         self._busy = False
         self._state = MapState.LEARNING
         self._car = CarModel(self._params)
+        self._car.trim = self._initial_trim  # _learn_trim() continues from here
+        self._closure: ClosureQuality | None = None
         self._pose = np.zeros(3)
         self._covariance = np.diag([1e-6, 1e-6, 1e-6])
         self._scale = 1.0
@@ -242,7 +261,30 @@ class TrackMapper:
         trusted = self._state is MapState.LOCKED and self._trust > 0.0 and lane.status is TrackingStatus.TRACKING
         hint = self._hint(self._track, timestamp) if self._track is not None and trusted else None
         self._publish()
-        return hint if self._cfg.assist else None
+        return hint if self._cfg.assist and self.assist_allowed else None
+
+    @property
+    def assist_allowed(self) -> bool:
+        """False until a lap was closed with a small enough error."""
+        return self._closure is not None and not self._closure.problems
+
+    def report(self) -> dict[str, Any]:
+        """Quality of the map for run_meta.json. closure_time_s is on the clock of the pictures."""
+        closure = self._closure
+        blocked = list(closure.problems) if closure is not None else ["no loop closure"]
+        # Afterwards the value jumps by several percent whenever the map corrects the position.
+        learned = closure.steer_center if closure is not None else self._car.trim
+        return {
+            "mode": "assist" if self._cfg.assist else "show",
+            "closure_time_s": round(closure.timestamp, 3) if closure is not None else None,
+            "closure_angle_deg": round(closure.angle_deg, 1) if closure is not None else None,
+            "closure_pos_cm": round(closure.pos_cm, 1) if closure is not None else None,
+            "closure_scale": round(closure.scale, 3) if closure is not None else None,
+            "initial_steer_center": round(self._initial_trim, 2),  # wheel percent, like the config
+            "learned_steer_center": round(learned, 2),
+            "assist_allowed": self.assist_allowed,
+            "assist_blocked_by": blocked,
+        }
 
     def _interrupt(self) -> None:
         """The video stood still, so the distance driven meanwhile is unknown."""
@@ -331,7 +373,26 @@ class TrackMapper:
         road = build_road(lap.frames, cfg.bin_m, closed=True, max_range_m=cfg.max_range_m)
         if road is None:
             return _JobResult(draft)
-        return _JobResult(draft, _LapResult(self._plan(road), lap.transform, lap.end_s, lap.scale))
+        return _JobResult(draft, _LapResult(self._plan(road), lap))
+
+    def _judge(self, lap: ClosedLap, timestamp: float) -> ClosureQuality:
+        """Compare the closing error with the limits. The error is spread, not repaired, so a large one
+        leaves a map that looks closed but has the wrong shape."""
+        cfg = self._cfg
+        angle, pos, scale = math.degrees(lap.yaw_gap), 100.0 * lap.position_gap_m, lap.raw_scale
+        problems = []
+        if abs(angle) > cfg.max_closure_angle_deg:
+            problems.append(f"angle {abs(angle):.1f} deg > {cfg.max_closure_angle_deg:g} deg")
+        if pos > cfg.max_closure_pos_cm:
+            problems.append(f"position {pos:.1f} cm > {cfg.max_closure_pos_cm:g} cm")
+        if abs(scale - 1.0) > cfg.max_closure_scale_error:
+            problems.append(f"scale {scale:.3f} outside 1 +/- {cfg.max_closure_scale_error:g}")
+        found = f"angle {angle:+.1f} deg, position {pos:.1f} cm, scale {scale:.3f}"
+        if problems:
+            LOG.warning("track map closed (%s) but is only shown: %s", found, "; ".join(problems))
+        else:
+            LOG.info("track map closed (%s)", found)
+        return ClosureQuality(timestamp, angle, pos, scale, self._car.trim, tuple(problems))
 
     def _plan(self, road: RoadMap) -> _LockedTrack:
         cfg = self._cfg
@@ -372,27 +433,29 @@ class TrackMapper:
         if result.refined is not None:
             self._adopt(result.refined)
             return
-        draft, lap = result.draft, result.lap
+        draft, closed = result.draft, result.lap
         if draft is not None:
             self._draft = draft
-        if lap is None:
+        if closed is None:
             if draft is not None:
                 self._set_geometry(draft, None)
             return
+        lap = closed.lap
+        self._closure = self._judge(lap, timestamp)
         self._pose = apply_transform(lap.transform, self._pose)
         self._scale = min(_MAX_SCALE, max(_MIN_SCALE, lap.scale))
         self._covariance = np.diag([0.01**2, 0.01**2, 0.05**2])
         # The start line was passed before the lap was recognised: look its time up.
         s = [f.s for f in self._frames]
-        passed = float(np.interp(lap.lap_end_s, s, [f.time for f in self._frames]))
+        passed = float(np.interp(lap.end_s, s, [f.time for f in self._frames]))
         self._lap_times.append(passed - self._lap_start)
         self._lap_start = passed
-        self._track = lap.track
-        self._progress = lap.track.road.length + self._locate(lap.track.road, None)[0]
+        self._track = closed.track
+        self._progress = closed.track.road.length + self._locate(closed.track.road, None)[0]
         self._state = MapState.LOCKED
         self._frames = []
         self._recent.clear()
-        self._set_geometry(lap.track.road, lap.track)
+        self._set_geometry(closed.track.road, closed.track)
 
     # --- Following laps -------------------------------------------------------------------
 

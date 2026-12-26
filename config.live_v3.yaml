@@ -288,3 +288,8 @@ mapping:
   wheel_authority: 8.0   # largest wheel percent the map may add; the camera keeps the rest
   line_gain: 3.0         # wheel percent per centimetre between the racing line ahead and the lane centre
   brake_share: 0.3       # part of the planned slowdown before turns that is applied; never speeds up
+  # The first guess of the steering centre is simulation.steer_center_error_pct (one place to calibrate).
+  # Closing error of the first lap above which the map is only shown, even with --map assist:
+  max_closure_angle_deg: 25.0
+  max_closure_pos_cm: 12.0         # about one lane width
+  max_closure_scale_error: 0.10

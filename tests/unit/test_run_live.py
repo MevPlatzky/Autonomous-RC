@@ -17,6 +17,7 @@ from autonomous_rc.control import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.hardware.protocol import UdpCommandClient
 from autonomous_rc.hardware.rtsp_reader import LatestFrameGrabber
+from autonomous_rc.mapping import MapLog, TrackMapper
 from autonomous_rc.perception import LaneDetector, OverlayRenderer
 from autonomous_rc.perception.types import TrackingStatus
 from conftest import FakeVideoCapture, MockUdpTransport, make_white_board_frame
@@ -177,7 +178,8 @@ def test_fault_blocks_driving_and_e_reconnects_with_new_backend(live: Any, defau
 
 
 def test_loop_sends_before_drawing_and_never_reprocesses_a_frame(live: Any, default_config: AppConfig) -> None:
-    session, made = _session(live, default_config)
+    session, made = _session(live, default_config, mapper=TrackMapper(default_config, synchronous=True))
+    map_log = MapLog()
     backend = made[0]
     backend.packets = [FramePacket(i * 0.04, i, GOOD) for i in range(3)]
     renderer = OverlayRenderer(default_config.overlay)
@@ -199,8 +201,14 @@ def test_loop_sends_before_drawing_and_never_reprocesses_a_frame(live: Any, defa
     keys = iter([-1] * 7 + [ord("q")])  # more iterations than frames
     recorder = Recorder()
     live.run_loop(
-        session, renderer, recorder=recorder, show=lambda _: backend.log.append("show"), read_key=lambda: next(keys)
+        session,
+        renderer,
+        recorder=recorder,
+        show=lambda _: backend.log.append("show"),
+        read_key=lambda: next(keys),
+        map_log=map_log,
     )
+    assert map_log.report is not None and map_log.report["assist_allowed"] is False
     first = backend.log[: backend.log.index("show") + 1]
     assert first == ["send", "render", "record", "show"]
     assert backend.log.count("send") == 3
@@ -365,10 +373,8 @@ def test_timing_of_every_stage_is_reported(live: Any, default_config: AppConfig)
 
 
 def test_track_map_follows_the_drive_and_cannot_stop_it(live: Any, default_config: AppConfig) -> None:
-    from autonomous_rc.mapping import TrackMapper
-
     session, _ = _session(live, default_config)
-    assert session.track_map is None  # mapping is off unless a mapper is given
+    assert session.track_map is None and session.map_report is None  # mapping is off unless a mapper is given
     mapper = TrackMapper(default_config, synchronous=True)
     session, _ = _session(live, default_config, mapper=mapper)
     _feed(session, GOOD, 0, 5)
@@ -377,6 +383,7 @@ def test_track_map_follows_the_drive_and_cannot_stop_it(live: Any, default_confi
     _feed(session, GOOD, 5, 25)
     assert mapper.pose[0] > 0.01
     assert session.track_map["state"] == "LEARNING"
+    assert session.map_report["assist_blocked_by"] == ["no loop closure"]
     session.handle_key(ord(" "))
     session.handle_key(ord(" "))  # START again: the car may stand somewhere else now
     assert mapper.pose.tolist() == [0.0, 0.0, 0.0]

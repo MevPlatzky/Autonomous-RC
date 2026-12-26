@@ -770,7 +770,7 @@ def test_recording_has_aligned_diagnostics_and_says_why_the_car_stopped(
     serve: Callable[..., Api], tmp_path: Path
 ) -> None:
     car = FakeCar()
-    api = serve(real_backend_factory=car)
+    api = serve(real_backend_factory=car, map_mode="show")
     api.post("/api/session", {**REAL, "record": True})
     api.wait(lambda s: s["phase"] == "open" and s["adv"]["surface"]["road_is_dark"] is not None)
     with Heart(api):
@@ -799,6 +799,7 @@ def test_recording_has_aligned_diagnostics_and_says_why_the_car_stopped(
     assert all(float(r["grab_ms"]) > 0 and float(r["perceive_ms"]) > float(r["send_ms"]) >= 0 for r in rows)
     assert all(r["convert_ms"] == "" for r in rows)  # the fake camera has no separate conversion
     assert meta["profile"] == "auto" and meta["surface"]["road_is_dark"] is False
+    assert meta["mapping"]["mode"] == "show" and meta["mapping"]["assist_blocked_by"] == ["no loop closure"]
     assert meta["record_dropped"] == session.publisher._offered - len(rows)
     events = meta["stop_events"]
     assert [e["state"] for e in events] == ["PAUSED", "ESTOP", "FAULT"]
@@ -826,6 +827,7 @@ def test_other_stop_reasons_are_recorded(serve: Callable[..., Api], tmp_path: Pa
         session._live.process = boom
         api.wait(lambda s: s["phase"] == "error")
     meta = _recorded_run(api, tmp_path / "runs")[1]
+    assert meta["mapping"] is None  # mapping is off by default
     assert len(meta["stop_events"]) == 1 and cause in meta["stop_events"][0]["reason"]
 
 

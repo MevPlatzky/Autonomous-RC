@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from autonomous_rc.config import AppConfig
+from autonomous_rc.mapping.run_log import MapLog
 from autonomous_rc.mapping.track_mapper import MapHint, MapState, TrackMapper
 
 MAP_MODES = ("off", "show", "assist")
@@ -17,4 +18,4 @@ def with_map_mode(config: AppConfig, mode: str | None) -> AppConfig:
     return replace(config, mapping=replace(config.mapping, enabled=mode != "off", assist=mode == "assist"))
 
 
-__all__ = ["MAP_MODES", "MapHint", "MapState", "TrackMapper", "with_map_mode"]
+__all__ = ["MAP_MODES", "MapHint", "MapLog", "MapState", "TrackMapper", "with_map_mode"]

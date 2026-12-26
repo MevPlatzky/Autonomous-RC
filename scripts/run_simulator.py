@@ -263,7 +263,13 @@ def run_episode(
         wall_s = time.perf_counter() - t0
         report = backend.build_report(pipeline_summary=summary, wall_time_s=wall_s)
 
+        map_report = mapper.report() if mapper is not None else None
+        if map_report is not None:
+            print(f"[track map] {json.dumps(map_report)}")
         if summary.bundle is not None:
+            if map_report is not None:
+                run_meta = {"mode": "sim", "track": world.name, "direction": direction, "mapping": map_report}
+                (summary.bundle.run_dir / "run_meta.json").write_text(json.dumps(run_meta, indent=1), encoding="utf-8")
             print(f"[recorded] {summary.bundle.run_dir} ({summary.bundle.frames_written} frames)")
 
     return report

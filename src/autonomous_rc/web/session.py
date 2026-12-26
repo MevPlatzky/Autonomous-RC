@@ -25,7 +25,7 @@ from typing import Any
 from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
-from autonomous_rc.mapping import TrackMapper, with_map_mode
+from autonomous_rc.mapping import MapLog, TrackMapper, with_map_mode
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.types import LaneEstimate, SurfaceInfo, TrackingStatus
 from autonomous_rc.simulation import build_track, list_available_tracks
@@ -140,6 +140,7 @@ class _Race:
     stop_events: list[dict[str, Any]] = field(default_factory=list)  # why the car stopped, for run_meta.json
     # Short video / link stalls. duration: seconds in WAITING (the silence began about stall_hold_s earlier).
     stalls: list[dict[str, Any]] = field(default_factory=list)
+    map_log: MapLog = field(default_factory=MapLog)
 
 
 class DriveSession:
@@ -509,6 +510,7 @@ class DriveSession:
                 self._finish_recording()
         diag = None
         if record_time is not None:
+            race.map_log.note(live.map_report, record_time)
             backend = live.backend
             diag = Diagnostics(
                 wall_time=self._last_step,
@@ -542,6 +544,7 @@ class DriveSession:
                 "shortcuts": race.shortcuts if o.mode == "sim" else None,
                 "stop_events": race.stop_events,
                 "stalls": race.stalls,
+                "mapping": race.map_log.report,
             }
         )
 

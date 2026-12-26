@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import replace
+import json
 import math
 from pathlib import Path
 
@@ -14,11 +15,12 @@ from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.car_model import CarModel, CarParams
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand
-from autonomous_rc.mapping import MapHint, MapState, TrackMapper, with_map_mode
+from autonomous_rc.mapping import MapHint, MapLog, MapState, TrackMapper, with_map_mode
 from autonomous_rc.mapping.geometry import LineSet
-from autonomous_rc.mapping.road_map import KeyFrame, refine_road
+from autonomous_rc.mapping.road_map import ClosedLap, KeyFrame, refine_road
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
+from autonomous_rc.simulation.physics import BicycleCarPhysics
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SIZE = (640, 360)
@@ -37,7 +39,8 @@ def cfg() -> AppConfig:
         plant_curvature_left=8.0,
         plant_curvature_right=9.0,
     )
-    return with_map_mode(replace(config, control=control), "assist")
+    car = replace(config.simulation, steer_center_error_pct=-3.2)
+    return with_map_mode(replace(config, control=control, simulation=car), "assist")
 
 
 def _loop(length: float, width: float, radius: float) -> np.ndarray:
@@ -64,6 +67,7 @@ class World:
         self.normal = np.column_stack([-step[:, 1], step[:, 0]])
         self.length = len(center) * 0.005
         self.params = CarParams.from_control(cfg.control)
+        self.center_wheel = 50.0 + cfg.simulation.steer_center_error_pct  # drives this car straight
         self.cfg = cfg
         self.pose = np.array([*self.center[0], math.atan2(step[0, 1], step[0, 0])])
         self.start = self.pose.copy()
@@ -114,13 +118,13 @@ class World:
         alpha = math.remainder(math.atan2(dy, dx) - self.pose[2], 2.0 * math.pi)
         bend = 2.0 * math.sin(alpha) / math.hypot(dx, dy)
         lock = -bend / (self.params.curvature_left if bend > 0 else self.params.curvature_right)
-        return ControlCommand(50.0 + 50.0 * max(-1.0, min(1.0, lock)), 62.0)
+        return ControlCommand(self.center_wheel + 50.0 * max(-1.0, min(1.0, lock)), 62.0)
 
     def drive(self, command: ControlCommand) -> None:
         self.sent.append(command)
         active = self.sent.popleft()
         model = CarModel(self.params)
-        self.steer += DT / (self.params.steer_tau_s + DT) * ((active.wheel - 50.0) / 50.0 - self.steer)
+        self.steer += DT / (self.params.steer_tau_s + DT) * ((active.wheel - self.center_wheel) / 50.0 - self.steer)
         target = self.speed_factor * model.steady_speed(active.speed, abs(self.steer))
         self.speed += DT / (self.params.speed_tau_s + DT) * (target - self.speed)
         curvature = self.params.curvature_right if self.steer > 0 else self.params.curvature_left
@@ -326,6 +330,121 @@ def test_the_camera_wins_against_the_map(cfg: AppConfig) -> None:
         assert _settled(cfg, _lane(turn), _hint(steer=-20.0 * turn)) == _settled(cfg, _lane(turn), None)
     coasting = _lane(0.1, TrackingStatus.COASTING)
     assert _settled(cfg, coasting, _hint(steer=8.0, speed_limit=10.0)) == _settled(cfg, coasting, None)
+
+
+# --- Steering centre and quality of the closed lap ---------------------------------------------
+
+
+def _with_center(cfg: AppConfig, percent: float) -> AppConfig:
+    return replace(cfg, simulation=replace(cfg.simulation, steer_center_error_pct=percent))
+
+
+def test_the_steering_centre_has_the_sign_of_the_measured_car() -> None:
+    """center_byte 113 lets this car drift right, so it needs a little left (< 50 %) to go straight."""
+    config = load_config(REPO_ROOT / "config.live_v3.yaml")
+    center = config.simulation.steer_center_error_pct
+    mapper = TrackMapper(config, synchronous=True)
+    assert config.steering.center_byte == 113 and center < 0.0
+    assert mapper.report()["initial_steer_center"] == mapper.report()["learned_steer_center"] == center
+    for wheel, turn in ((50.0 + center, 0.0), (50.0, 1.0), (50.0 + 2 * center, -1.0)):  # +1: to the right
+        physics = BicycleCarPhysics(
+            replace(config.simulation, latency_frames=0), config.steering, config.throttle
+        )
+        model = CarModel(CarParams.from_control(config.control))
+        model.trim = mapper._car.trim
+        for i in range(40):
+            physics.step(ControlCommand(wheel, 60.0), DT)
+            model.note(i * DT, wheel, 60.0)
+        yaw = model.catch_up(40 * DT).yaw
+        assert (np.sign(round(yaw, 6)), np.sign(round(-physics.state.yaw_rad, 6))) == (turn, turn)
+
+
+def test_a_wrong_steering_centre_is_only_a_first_guess(cfg: AppConfig) -> None:
+    world, mapper = World(cfg), TrackMapper(_with_center(cfg, cfg.simulation.steer_center_error_pct + 1.0))
+    mapper._synchronous = True
+    _until(world, mapper, 1.6)
+    report = mapper.report()
+    true = cfg.simulation.steer_center_error_pct
+    assert mapper.state is MapState.LOCKED
+    assert abs(report["learned_steer_center"] - true) < abs(report["initial_steer_center"] - true) - 0.1
+    mapper.reset()  # the next START begins with the calibrated value again
+    assert mapper.report()["learned_steer_center"] == report["initial_steer_center"]
+
+
+def test_a_good_lap_may_assist_and_is_reported(locked: tuple[World, TrackMapper]) -> None:
+    world, mapper = locked
+    report = mapper.report()
+    assert report["mode"] == "assist" and report["assist_allowed"] is True and report["assist_blocked_by"] == []
+    assert abs(report["closure_angle_deg"]) < 10.0 and 0.0 <= report["closure_pos_cm"] < 12.0
+    assert report["closure_scale"] == pytest.approx(1.0, abs=0.05)
+    assert 0.0 < report["closure_time_s"] < world.time
+    json.dumps(report)
+
+
+def test_a_bad_lap_is_drawn_but_never_used(cfg: AppConfig) -> None:
+    strict = replace(cfg, mapping=replace(cfg.mapping, max_closure_angle_deg=0.0))
+    world, mapper = World(cfg), TrackMapper(strict, synchronous=True)
+    log = _until(world, mapper, 1.9)
+    assert mapper.state is MapState.LOCKED and mapper.snapshot()["line"]  # still drawn
+    assert all(hint is None for _, hint in log)
+    report = mapper.report()
+    assert report["assist_allowed"] is False and report["assist_blocked_by"][0].startswith("angle ")
+    mapper.reset()
+    assert mapper.report()["assist_blocked_by"] == ["no loop closure"]
+    assert mapper.report()["closure_time_s"] is None
+
+
+@pytest.mark.parametrize(
+    "angle, pos_cm, scale, blocked",
+    [
+        (-24.0, 11.0, 1.06, []),
+        (-26.0, 11.0, 1.06, ["angle"]),
+        (26.0, 11.0, 0.93, ["angle"]),
+        (7.4, 18.8, 0.98, ["position"]),  # the real run live_20261225_134643
+        (0.0, 0.0, 0.85, ["scale"]),
+        (-49.3, 35.6, 1.159, ["angle", "position", "scale"]),
+    ],
+)
+def test_every_closing_error_has_its_own_limit(
+    cfg: AppConfig, angle: float, pos_cm: float, scale: float, blocked: list[str]
+) -> None:
+    lap = ClosedLap([], 0.0, scale, np.zeros(3), math.radians(angle), pos_cm / 100.0, scale)
+    quality = TrackMapper(cfg)._judge(lap, 1.0)
+    assert [reason.split()[0] for reason in quality.problems] == blocked
+
+
+def test_map_log_uses_the_clock_of_the_recording_and_survives_a_restart() -> None:
+    log = MapLog()
+    log.note(None, 0.0)
+    assert log.report is None
+    waiting = {"closure_time_s": None, "assist_allowed": False}
+    log.note(waiting, 1.0)
+    assert log.report == waiting
+    closed = {"closure_time_s": 9028.3, "assist_allowed": True}
+    log.note(closed, 28.34)
+    log.note(closed, 28.38)
+    log.note(waiting, 30.0)  # paused and started again: a new map that never closed
+    assert log.report == {"closure_time_s": 28.34, "assist_allowed": True}
+
+
+def test_recorded_simulator_run_saves_the_map_results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(REPO_ROOT)
+    monkeypatch.syspath_prepend(str(REPO_ROOT / "scripts"))
+    import run_simulator
+
+    for mode, files in (("show", 1), ("off", 0)):
+        out = tmp_path / mode
+        args = ["--config", "config.live_v3.yaml", "--track", "white_45x130", "--duration", "1", "--no-previews"]
+        assert run_simulator.main([*args, "--record", "--map", mode, "--output-dir", str(out)]) == 0
+        found = list(out.glob("*/run_meta.json"))
+        assert len(found) == files
+    meta = json.loads(next((tmp_path / "show").glob("*/run_meta.json")).read_text(encoding="utf-8"))
+    assert (meta["mode"], meta["track"]) == ("sim", "white_45x130")
+    assert set(meta["mapping"]) == {
+        "mode", "closure_time_s", "closure_angle_deg", "closure_pos_cm", "closure_scale",
+        "initial_steer_center", "learned_steer_center", "assist_allowed", "assist_blocked_by",
+    }
+    assert meta["mapping"]["assist_allowed"] is False
 
 
 # --- Mini-map ----------------------------------------------------------------------------------

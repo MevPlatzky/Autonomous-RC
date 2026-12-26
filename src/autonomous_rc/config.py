@@ -242,7 +242,9 @@ class SimulationConfig:
     steer_response_tau_s: float = 0.0
     static_drag_mps: float = 0.0
     steer_drag_mps: float = 0.0
-    steer_center_error_pct: float = 0.0  # wheel offset (percent) at which the car really goes straight
+    # Wheel offset (percent) at which the car really goes straight while steering.center_byte is sent for
+    # 50 %; < 0: it needs a little left. Also the first guess of the track map, which keeps learning it.
+    steer_center_error_pct: float = 0.0
 
     @property
     def max_episode_time_s(self) -> float:
@@ -289,6 +291,10 @@ class MappingConfig:
     # Share of the planned slowdown before a turn that is applied. The camera already brakes, so in
     # simulation more than this only costs lap time; raise it if the real car enters turns too fast.
     brake_share: float = 0.3
+    # A lap whose closing error is larger than any of these gives a distorted map: draw it, never use it.
+    max_closure_angle_deg: float = 25.0
+    max_closure_pos_cm: float = 12.0  # about one lane width
+    max_closure_scale_error: float = 0.10  # share by which the distances had to be stretched or shrunk
 
 
 @dataclass(frozen=True)
@@ -1236,6 +1242,9 @@ def _parse_mapping(raw: dict[str, Any]) -> MappingConfig:
         ("brake_lead_m", 0.0, 0.5),
         ("brake_share", 0.0, 1.0),
         ("wheel_authority", 0.0, 100.0),
+        ("max_closure_angle_deg", 0.0, 180.0),
+        ("max_closure_pos_cm", 0.0, 500.0),
+        ("max_closure_scale_error", 0.0, 1.0),
     ):
         value = _optional_float(sec, key, "mapping", getattr(MappingConfig, key))
         if not (low <= value <= high):

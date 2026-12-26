@@ -6,6 +6,7 @@ import argparse
 from collections.abc import Callable
 from dataclasses import replace
 from enum import Enum
+import json
 import logging
 from pathlib import Path
 import sys
@@ -26,7 +27,7 @@ from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.hardware.protocol import UdpCommandClient
-from autonomous_rc.mapping import MAP_MODES, MapHint, TrackMapper, with_map_mode
+from autonomous_rc.mapping import MAP_MODES, MapHint, MapLog, TrackMapper, with_map_mode
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
@@ -184,6 +185,11 @@ class LiveSession:
         """Snapshot for the mini-map, or None when mapping is off."""
         return self._mapper.snapshot() if self._mapper is not None else None
 
+    @property
+    def map_report(self) -> dict[str, Any] | None:
+        """TrackMapper.report() for run_meta.json, or None when mapping is off."""
+        return self._mapper.report() if self._mapper is not None else None
+
     def handle_key(self, key: int) -> bool:
         """Apply one key press. Returns False when the session should quit."""
         if key in (27, ord("q"), ord("Q")):
@@ -270,6 +276,7 @@ def run_loop(
     show: Callable[[np.ndarray], None],
     read_key: Callable[[], int],
     dry_run: bool = False,
+    map_log: MapLog | None = None,
 ) -> None:
     """Main loop: new frame -> detect -> PID -> send_command, and only then draw and record."""
     last_idx = -1
@@ -302,6 +309,8 @@ def run_loop(
                     t0 = packet.timestamp
                 stamped = replace(packet, timestamp=packet.timestamp - t0, frame_idx=record_idx)
                 recorder.record(stamped, view, command)
+                if map_log is not None:
+                    map_log.note(session.map_report, stamped.timestamp)
                 record_idx += 1
 
         if view is not None:
@@ -372,6 +381,7 @@ def main(argv: list[str] | None = None) -> int:
         mapper=TrackMapper(cfg) if cfg.mapping.enabled else None,
     )
     recorder: RaceRecorder | None = None
+    map_log = MapLog()
     try:
         session.open()
         if args.record:
@@ -401,6 +411,7 @@ def main(argv: list[str] | None = None) -> int:
             show=_show,
             read_key=_read_key,
             dry_run=args.dry_run,
+            map_log=map_log,
         )
     except ConnectionError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -412,6 +423,9 @@ def main(argv: list[str] | None = None) -> int:
         if recorder is not None and recorder.run_dir is not None:
             bundle = recorder.close()
             print(f"[recorded] {bundle.run_dir} ({bundle.frames_written} frames, {bundle.dropped_frames} dropped)")
+            if map_log.report is not None:
+                meta_json = {"mode": "real", "config": args.config.name, "mapping": map_log.report}
+                (bundle.run_dir / "run_meta.json").write_text(json.dumps(meta_json, indent=1), encoding="utf-8")
         cv2.destroyAllWindows()
     return 0
 
