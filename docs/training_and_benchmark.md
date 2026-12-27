@@ -7,7 +7,7 @@ All results are from 27 December 2026 unless a date is given.
 
 | | Version 6 (default) | Version 7 (experimental) |
 |---|---|---|
-| Real car, 60 s | 4 runs, about 5.4 laps on board 4 and 5.5 on the long board, no stop | not driven yet |
+| Real car, 60 s | 4 runs, about 5.4 laps on board 4 and 5.5 on the long board, no stop | 2 runs on a simpler pink board, 7 full laps in the better one ([records](records.md)) |
 | Simulator, 60 s, clockwise, mean of 4 boards | 5.7 laps | 8.2 laps |
 | Simulator with disturbances, laps per minute | 6.1 | 8.1 |
 
