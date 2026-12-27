@@ -18,6 +18,7 @@ from autonomous_rc.pipeline import AutonomousPipeline
 from autonomous_rc.simulation import PerspectiveCameraRenderer, props
 from autonomous_rc.simulation.city import BOARD_COLORS, CITY_ROUTES, build_city_track, draw_city_board
 from autonomous_rc.simulation.city_backend import Actor, CityBackend, CityReport, Scenario, SensorModel, load_scenarios
+from autonomous_rc.simulation.junction_trial import run_junctions
 from autonomous_rc.simulation.parking_trial import run_parking
 from autonomous_rc.simulation.renderer import Sprite
 
@@ -139,6 +140,12 @@ def test_parks_backwards_in_a_bay_on_the_right(config: AppConfig) -> None:
     result = run_parking(config, "cw")
     assert result.parked, result
     assert abs(result.angle_deg) < 10.0
+
+
+@pytest.mark.parametrize("direction", ["cw", "ccw"])
+def test_turns_at_junctions_without_leaving_the_road(config: AppConfig, direction: str) -> None:
+    result = run_junctions(config, "left", direction, seconds=12.0)
+    assert result.turns >= 2 and result.exits == 0, result
 
 
 def test_parking_needs_reverse(config: AppConfig) -> None:

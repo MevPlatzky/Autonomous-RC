@@ -1,0 +1,4 @@
+# Only for the computer with the NVIDIA GPU: training and running a sign / object detector.
+# Install PyTorch first, from its own index (scripts/setup_pc.ps1 does it). An RTX 50 card needs CUDA 12.8 or newer.
+# ultralytics is licensed under AGPL-3.0: fine for a course project whose code is public.
+ultralytics>=8.4

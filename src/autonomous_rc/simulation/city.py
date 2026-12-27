@@ -23,6 +23,7 @@ from autonomous_rc.simulation.tracks import (
 BOARD_W_M, BOARD_H_M = 1.40, 1.00
 HALF_ROAD_M = 0.10  # middle of the road to its solid line
 _LEFT, _RIGHT, _LOW, _HIGH, _MIDDLE = 0.15, 1.25, 0.15, 0.85, 0.70  # middle lines of the streets
+JUNCTIONS = ((_MIDDLE, _LOW), (_MIDDLE, _HIGH))  # where the middle street meets the ring
 _CORNER_M = 0.20  # radius of the middle line in a corner
 _LINE_M = 0.006
 _DASH_M, _GAP_M = 0.030, 0.025

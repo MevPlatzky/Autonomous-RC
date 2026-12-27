@@ -3,6 +3,7 @@
 python scripts/run_city.py                              every scenario, pass or fail
 python scripts/run_city.py --scenario rush_hour --show  watch one
 python scripts/run_city.py --park --seeds 8              park backwards, bay on the right (cw) and on the left (ccw)
+python scripts/run_city.py --junctions --seeds 3         turn at every junction, around the left and the right block
 python scripts/run_city.py --draw board.png             the board seen from above, to copy on paper
 """
 
@@ -30,6 +31,7 @@ from autonomous_rc.perception.overlay import OverlayRenderer  # noqa: E402
 from autonomous_rc.pipeline import AutonomousPipeline, StepResult  # noqa: E402
 from autonomous_rc.recording.race_recorder import RaceRecorder  # noqa: E402
 from autonomous_rc.simulation.city import BOARD_COLORS, build_city_track, draw_city_board  # noqa: E402
+from autonomous_rc.simulation.junction_trial import JunctionResult, run_junctions  # noqa: E402
 from autonomous_rc.simulation.parking_trial import ParkingResult, run_parking  # noqa: E402
 from autonomous_rc.simulation.city_backend import SCENARIO_FILE, CityBackend, CityReport, SensorModel, load_scenarios  # noqa: E402
 
@@ -67,6 +69,12 @@ def _park(job: tuple[argparse.Namespace, int, str]) -> tuple[ParkingResult, int,
     return run_parking(load_config(args.config), direction, seed=seed, color=args.color), seed, direction
 
 
+def _turn(job: tuple[argparse.Namespace, int, str, str]) -> tuple[JunctionResult, int, str, str]:
+    cv2.setNumThreads(1)
+    args, seed, direction, route = job
+    return run_junctions(load_config(args.config), route, direction, seed=seed), seed, direction, route
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--config", default="config.city.yaml")
@@ -85,6 +93,7 @@ def main() -> int:
     p.add_argument("--show", action="store_true")
     p.add_argument("--record", action="store_true", help="save the three race files under runs/")
     p.add_argument("--park", action="store_true", help="reverse parking instead of the scenarios")
+    p.add_argument("--junctions", action="store_true", help="turning at junctions instead of the scenarios")
     p.add_argument("--draw", type=Path, help="only save the board as a picture")
     args = p.parse_args()
     if args.draw is not None:
@@ -103,6 +112,16 @@ def main() -> int:
                       f"{result.angle_deg:+.1f} deg, {result.over_line_cm} cm over a line, {result.sticking_out_cm} cm on the road ({result.state})", flush=True)
         print(f"{good} of {len(tries)} parked between the lines")
         return 0 if good == len(tries) else 1
+    if args.junctions:
+        drives = [(args, s, d, r) for r in ("left", "right") for d in directions for s in range(args.seeds)]
+        bad = 0
+        with ProcessPoolExecutor(min(args.jobs, len(drives))) as pool:
+            for turned, seed, direction, route in pool.map(_turn, drives):
+                bad += turned.exits > 0 or turned.laps < 1.0
+                print(f"{'FAIL' if turned.exits or turned.laps < 1.0 else 'ok  '} {route:5s} block {direction:3s} #{seed}  {turned.turns} turns, {turned.laps:.2f} laps, "
+                      f"{turned.exits} exits, at most {turned.max_side_cm} cm from the middle line", flush=True)
+        print(f"{len(drives) - bad} of {len(drives)} drives without leaving the road")
+        return 1 if bad else 0
     known = load_scenarios(args.scenarios)
     names = args.scenario or list(known)
     if missing := [n for n in names if n not in known]:

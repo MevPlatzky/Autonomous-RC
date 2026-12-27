@@ -8,7 +8,8 @@ import math
 import numpy as np
 
 from autonomous_rc.behavior.city_driver import CityDriver
-from autonomous_rc.behavior.parking import BayPose, ParkingState, ReverseParking
+from autonomous_rc.behavior.parking import ParkingState, ReverseParking
+from autonomous_rc.behavior.pose_keeper import RoadPose
 from autonomous_rc.config import AppConfig
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand
@@ -57,7 +58,7 @@ def run_parking(config: AppConfig, direction: str, *, seed: int = 0, color: str 
                 # The bay was seen from here; a detector is a little wrong about where it is.
                 turned = (st.yaw_rad - road + math.pi) % (2.0 * math.pi) - math.pi
                 error = rng.normal(0.0, 1.0, 3) * (0.007, 0.004, 0.02) if seed else np.zeros(3)
-                guess = BayPose(along + error[0], side + error[1], (-turned if on_right else turned) + error[2])
+                guess = RoadPose(along + error[0], side + error[1], (-turned if on_right else turned) + error[2])
                 parking, started = ReverseParking(config, guess, bay_on_right=on_right, bay_depth_m=bay.depth_m), now
             command: ControlCommand | None = parking.step(packet.image, now) if parking is not None else None
             if command is None:
