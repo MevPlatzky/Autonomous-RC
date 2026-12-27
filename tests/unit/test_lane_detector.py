@@ -708,3 +708,34 @@ def test_auto_without_evidence_stays_undecided_and_reset_starts_over(default_con
     assert detector.surface.road_is_dark is True
     detector.reset()
     assert detector.surface.road_is_dark is None and detector.surface.road_bgr is None
+
+
+def test_grey_gaps_between_dashes_are_opened(default_config: AppConfig) -> None:
+    contrast = np.zeros((40, 60), np.uint8)
+    contrast[18:21, 5:20] = contrast[18:21, 23:38] = 100
+    contrast[18:21, 20:23] = 45  # above the ink threshold, but far weaker than the dashes beside it
+    contrast[30:33, 5:38] = 45  # a faint line of its own must stay
+    plain = LaneDetector(default_config.perception)
+    opened = LaneDetector(replace(default_config.perception, gap_contrast_ratio=0.6))
+    assert np.array_equal(plain._open_gaps(contrast), contrast)
+    result = opened._open_gaps(contrast)
+    assert not result[18:21, 20:23].any()
+    assert (result[18:21, 5:20] == 100).all() and (result[30:33, 5:38] == 45).all()
+
+
+@pytest.mark.parametrize(
+    ("sweep", "error", "confirmed"),
+    [
+        (0.15, 0.55, True),  # the same place again
+        (0.15, 0.80, False),  # moved on: rejected as long as the option is off
+        (0.40, 0.80, True),  # moved on in the same direction, as in a quick turn
+        (0.40, 0.20, False),  # came back: a flicker, not a turn
+        (0.40, 0.95, False),  # farther than a car can turn in one picture
+    ],
+)
+def test_a_steady_sweep_confirms_a_jump(
+    default_config: AppConfig, sweep: float, error: float, confirmed: bool
+) -> None:
+    detector = LaneDetector(replace(default_config.perception, confirm_sweep=sweep))
+    detector._smoothed_error, detector._jump_cand_err = 0.0, 0.5
+    assert detector._confirms(error) is confirmed

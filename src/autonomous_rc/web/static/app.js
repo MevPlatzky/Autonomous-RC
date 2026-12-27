@@ -144,7 +144,12 @@ const realCap = config => {
   return r && r.max_byte > PROVEN_BYTE ? Math.floor(100 * (PROVEN_BYTE - r.min_byte) / (r.max_byte - r.min_byte)) : 100;
 };
 // The cap cuts the throttle off, it does not scale it: a cap above what turns need leaves them as they are.
-const turnNeeds = config => config.startsWith("config.live") && range(config) ? Math.ceil(range(config).turn_pct) : 60;
+// Version 6 turns at full lock with byte 152 on the real car, so more than that is never needed to keep moving.
+const TURN_BYTE = 152;
+const turnNeeds = config => {
+  const r = config.startsWith("config.live") && range(config);
+  return r ? Math.ceil(Math.min(r.turn_pct, 100 * (TURN_BYTE - r.min_byte) / (r.max_byte - r.min_byte))) : 60;
+};
 const throttleByte = (config, pct) => {
   const r = range(config);
   if (!r) return 0;

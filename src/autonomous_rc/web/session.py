@@ -44,6 +44,7 @@ ACTIVE = ("RUNNING", "WAITING")  # WAITING: a stalled drive that goes on by itse
 # Offered in the UI, newest first. True marks a config that has not been proven on the real car: never the
 # default. Replaced versions stay on disk for looking at old runs, but offering them only invites mistakes.
 CONFIG_CHOICES = {
+    "config.live_v7.yaml": True,  # v6 with faster turns and straights, and a detector that keeps up with them
     "config.live_v6.yaml": False,  # calmer steering, looks farther ahead, faster everywhere
     "config.live_v5.yaml": True,  # v3 with later turn-in
     "config.live_v3.yaml": False,

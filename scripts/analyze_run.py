@@ -35,6 +35,7 @@ from autonomous_rc.core.types import FramePacket
 from autonomous_rc.perception import lane_detector
 
 CONFIG_ORDER = (
+    "config.live_v6.yaml",
     "config.live_v3.yaml",
     "config.live_v2.yaml",
     "config.live_v1.yaml",

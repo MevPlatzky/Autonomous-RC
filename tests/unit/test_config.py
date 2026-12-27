@@ -343,6 +343,20 @@ def test_live_v6_is_faster_but_never_beyond_the_tried_bytes_in_turns(repo_root: 
     assert sim.steer_center_error_pct == -3.2 and v6.mapping.enabled is False
 
 
+def test_live_v7_is_faster_than_v6_within_the_tried_bytes(repo_root: Path) -> None:
+    v6, v7 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v6", "v7"))
+    assert (v7.steering, v7.safety, v7.protocol, v7.car, v7.mapping) == (v6.steering, v6.safety, v6.protocol, v6.car, v6.mapping)
+    turn = [_byte(c, c.control.min_speed + c.control.turn_throttle_boost) for c in (v6, v7)]
+    assert turn[0] < turn[1] <= 160  # 160 is the fastest byte driven on a track, and only on straights
+    assert _byte(v6, v6.control.max_speed) < _byte(v7, v7.control.max_speed) <= 165
+    assert v7.perception.gap_contrast_ratio > 0.0 and v7.perception.confirm_sweep > 0.15
+    assert v6.perception.gap_contrast_ratio == 0.0 and v6.perception.confirm_sweep == 0.15  # v6 drives as before
+    sim, control = v7.simulation, v7.control
+    for degrees, bend in ((sim.left_max_steer_deg, control.plant_curvature_left), (sim.right_max_steer_deg, control.plant_curvature_right)):
+        assert math.tan(math.radians(degrees)) / sim.wheelbase_m == pytest.approx(bend, rel=0.01)
+    assert sim.steer_center_error_pct == -3.2 and v7.mapping.enabled is False
+
+
 @pytest.mark.parametrize(
     "curve",
     ["[[138, 0.0], [155, 0.4]]", "[[140, 0.0], [175, 0.7]]", "[[138, 0.0], [150, 0.5], [175, 0.4]]", "[1, 2]", "7"],
