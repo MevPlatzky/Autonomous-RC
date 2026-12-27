@@ -1,6 +1,6 @@
 # Autonomous RC Car
 
-**[קראו בעברית](README.he.md)** | **[Records](docs/records.md)**
+**[קראו בעברית](README.he.md)**
 
 A small Wi-Fi toy car with a camera drives laps on a poster-board track by itself. A program on the PC looks at the live picture, finds the
 dashed line, and steers the car about 25 times a second. Nobody touches the controls.
