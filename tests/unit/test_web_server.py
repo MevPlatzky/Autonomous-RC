@@ -724,6 +724,8 @@ def test_static_pages_hero_fallback_and_traversal(serve: Callable[..., Api], tmp
     (tmp_path / "assets").mkdir()
     (tmp_path / "assets" / "hero.jpeg").write_bytes(b"\xff\xd8picture")
     assert api.raw("GET", "/hero") == (200, b"\xff\xd8picture")
+    (tmp_path / "assets" / "hero.webp").write_bytes(b"RIFFmoving")  # the animated version is preferred
+    assert api.raw("GET", "/hero?v=2") == (200, b"RIFFmoving")
     (tmp_path / "secret.mp4").write_bytes(b"x")
     (tmp_path / "runs").mkdir()
     for path in (

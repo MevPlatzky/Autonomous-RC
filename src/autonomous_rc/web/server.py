@@ -35,7 +35,7 @@ STATIC_FILES = {
     "sound.js": "text/javascript; charset=utf-8",
     "view.js": "text/javascript; charset=utf-8",
 }
-HERO_NAMES = ("hero.jpg", "hero.jpeg")
+HERO_NAMES = ("hero.webp", "hero.jpg", "hero.jpeg")  # an animated WebP wins over the still photo
 CLIENT_HEADER = "X-RC-Client"
 _CLIENT = re.compile(r"^[A-Za-z0-9\-]{4,64}$")
 MAX_BODY = 16_384
@@ -164,7 +164,8 @@ class Handler(BaseHTTPRequestHandler):
             hero = server.hero()
             if hero is None:
                 return self._error(404, "no_hero")
-            return self._send(200, "image/jpeg", hero.read_bytes(), "max-age=3600")
+            kind = "image/webp" if hero.suffix == ".webp" else "image/jpeg"
+            return self._send(200, kind, hero.read_bytes(), "max-age=3600")
         if path == "/api/info":
             return self._json(self._info())
         if path == "/api/state":
