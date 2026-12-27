@@ -68,18 +68,9 @@ window.addEventListener("hashchange", go);
 
 async function getInfo() { return info || (info = await api("/api/info")); }
 
-// Wheels and dust are placed on the pixels of the photo that belongs to this page, so another photo gets none.
-const HERO_RATIO = 1344 / 756;
-$("heroPic").addEventListener("load", () => {
-  $("heroScene").hidden = false;
-  if (Math.abs($("heroPic").naturalWidth / $("heroPic").naturalHeight - HERO_RATIO) > 0.01) $("heroScene").classList.add("still");
-});
-if ($("heroPic").complete && $("heroPic").naturalWidth) $("heroPic").dispatchEvent(new Event("load"));
-{
-  const puff = (x, y, size, delay, far) => `<circle class="puff${far ? " far" : ""}" cx="${x}" cy="${y}" r="${size}" fill="url(#puff)" style="animation-delay:-${delay}s"/>`;
-  $("dust").innerHTML = Array.from({ length: 9 }, (_, i) => puff(118 + (i * 37) % 60, 500 - (i * 13) % 26, 26 + (i * 7) % 18, (i * 0.31).toFixed(2), true)).join("") +
-    Array.from({ length: 6 }, (_, i) => puff(322 + (i * 29) % 50, 584 - (i * 7) % 16, 18 + (i * 5) % 12, (i * 0.41).toFixed(2), false)).join("");
-}
+// Without a photo the coloured background stays.
+$("heroPic").addEventListener("load", () => { $("heroPic").hidden = false; });
+if ($("heroPic").complete && $("heroPic").naturalWidth) $("heroPic").hidden = false;
 
 async function showHome() {
   try {

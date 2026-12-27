@@ -36,16 +36,7 @@ kbd { font-size: 12px; font-weight: 600; opacity: .7; border: 1px solid currentC
   padding: calc(24px + var(--st)) calc(6vw + var(--sr)) calc(24px + var(--sb)) calc(6vw + var(--sl)); }
 .hero-img { position: absolute; inset: 0;
   background: linear-gradient(200deg, #ff7a2f 0%, #7c2f1c 38%, #1a1216 70%, var(--bg) 100%); }
-/* The photo as an element, cropped as "cover" at 22 %, so that the wheels and the dust can sit on its pixels. */
-.hero-scene { --w: max(100vw, 177.78vh); position: absolute; top: 50%; left: calc((100vw - var(--w)) * .22); width: var(--w); aspect-ratio: 16 / 9; transform: translateY(-50%); }
-.hero-scene img, .hero-scene svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.hero-scene.still svg { display: none; }
-.spin { animation: spin .5s linear infinite; }
-@keyframes spin { to { transform: rotate(-360deg); } }
-.puff { transform-box: fill-box; transform-origin: center; opacity: 0; animation: puff 2.8s ease-out infinite; }
-.puff.far { animation-name: puff-far; }
-@keyframes puff { 0% { transform: translate(0, 0) scale(.3); opacity: 0; } 15% { opacity: .8; } 100% { transform: translate(-150px, -34px) scale(2.2); opacity: 0; } }
-@keyframes puff-far { 0% { transform: translate(10px, 0) scale(.3); opacity: 0; } 18% { opacity: 1; } 100% { transform: translate(-115px, -95px) scale(2.6); opacity: 0; } }
+.hero-img img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 22% 50%; }
 .hero-img::after { content: ""; position: absolute; inset: 0;
   background: linear-gradient(270deg, rgba(11,14,20,.93) 0%, rgba(11,14,20,.78) 32%, rgba(11,14,20,.12) 62%, rgba(11,14,20,0) 100%),
               linear-gradient(0deg, rgba(11,14,20,.6), rgba(11,14,20,0) 35%); }
@@ -285,5 +276,5 @@ table { width: 100%; border-collapse: collapse; font: 14px var(--num); direction
 /* ---- between screens; nothing repeats while a car is driving ---- */
 .screen { animation: appear .24s ease-out; }
 @keyframes appear { from { opacity: 0; } }
-.driving .spin, .driving .puff, .driving .flag { animation: none; }
+.driving .flag { animation: none; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }

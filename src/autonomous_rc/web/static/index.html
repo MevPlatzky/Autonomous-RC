@@ -12,20 +12,7 @@
 
 <main id="home" class="screen">
   <div class="hero-img" aria-hidden="true">
-    <div class="hero-scene" id="heroScene" hidden>
-      <img id="heroPic" src="/hero" alt="">
-      <!-- The wheels are pieces of the photo itself: straightened to a circle, turned, and squeezed back. -->
-      <svg viewBox="0 0 1344 756">
-        <defs>
-          <radialGradient id="puff"><stop offset="0" stop-color="#ffd9bd" stop-opacity=".55"/><stop offset=".55" stop-color="#eeb7a4" stop-opacity=".22"/><stop offset="1" stop-color="#eeb7a4" stop-opacity="0"/></radialGradient>
-          <clipPath id="rimF"><ellipse cx="376.5" cy="542" rx="32.5" ry="49"/></clipPath>
-          <clipPath id="rimR"><ellipse cx="133.5" cy="456" rx="17.5" ry="39"/></clipPath>
-        </defs>
-        <g id="dust"></g>
-        <g clip-path="url(#rimF)"><g transform="translate(376.5 542) scale(.663 1)"><g class="spin"><g transform="scale(1.508 1) translate(-376.5 -542)"><image href="/hero" width="1344" height="756"/></g></g></g></g>
-        <g clip-path="url(#rimR)"><g transform="translate(133.5 456) scale(.449 1)"><g class="spin"><g transform="scale(2.227 1) translate(-133.5 -456)"><image href="/hero" width="1344" height="756"/></g></g></g></g>
-      </svg>
-    </div>
+    <img id="heroPic" src="/hero" alt="" hidden>
   </div>
   <button class="btn ghost mute corner" type="button" aria-pressed="false">MUTE</button>
   <div class="hero-copy">
