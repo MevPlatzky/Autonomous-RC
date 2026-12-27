@@ -183,6 +183,12 @@ class ControlConfig:
     lost_hold_decay: float = 1.0
     lost_hold_speed: float = 0.0
     lost_hold_min_turn: float = 40.0
+    # While coasting, keep the last seen turn of at least this many wheel percent, also when the fading
+    # error and the delay compensation ask for the opposite side. 0 = off.
+    coast_hold_turn: float = 0.0
+    # With the line farther than this to one side, delay compensation may straighten the wheel but not steer
+    # away from the line. Error and heading are clipped, so the pending yaw can outweigh them. 1 = off.
+    delay_comp_keep_error: float = 1.0
     # Delay compensation: subtracts the yaw that commands already sent will still produce.
     # 0 = off. The plant_* values describe the car (measured from an overhead video).
     delay_comp: float = 0.0
@@ -1011,6 +1017,8 @@ def _parse_control(raw: dict[str, Any]) -> ControlConfig:
     plant: dict[str, float] = {}
     for key, low, high in (
         ("delay_comp", 0.0, 1.5),
+        ("coast_hold_turn", 0.0, 50.0),
+        ("delay_comp_keep_error", 0.0, 1.0),
         ("plant_delay_s", 0.0, 1.0),
         ("plant_steer_tau_s", 0.0, 1.0),
         ("plant_speed_tau_s", 0.0, 3.0),

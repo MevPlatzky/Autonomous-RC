@@ -355,6 +355,8 @@ def test_live_v7_is_faster_than_v6_within_the_tried_bytes(repo_root: Path) -> No
     for degrees, bend in ((sim.left_max_steer_deg, control.plant_curvature_left), (sim.right_max_steer_deg, control.plant_curvature_right)):
         assert math.tan(math.radians(degrees)) / sim.wheelbase_m == pytest.approx(bend, rel=0.01)
     assert sim.steer_center_error_pct == -3.2 and v7.mapping.enabled is False
+    assert (v7.control.coast_hold_turn, v7.control.delay_comp_keep_error) == (12.0, 0.7)
+    assert (v6.control.coast_hold_turn, v6.control.delay_comp_keep_error) == (0.0, 1.0)  # off: v6 drives as before
 
 
 @pytest.mark.parametrize(

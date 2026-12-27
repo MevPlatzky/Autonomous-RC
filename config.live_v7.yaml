@@ -225,6 +225,11 @@ control:
   lost_hold_s: 0.5
   lost_hold_decay: 0.8
   lost_hold_speed: 20.68
+  # First real drive (27 Dec, 11:34): in the turn after the left straight the line left the picture and the wheel
+  # jumped from full right to full left, twice. Now a turn is kept for 0.25 s while no line is clearly seen, and
+  # delay compensation cannot steer away from a line that is far to one side.
+  coast_hold_turn: 12.0
+  delay_comp_keep_error: 0.7
   speed_deadband: 0.106
   left_steer_gain: 2.6
   preview_steer_gain: 80.0

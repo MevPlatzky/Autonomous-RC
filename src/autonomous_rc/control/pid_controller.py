@@ -14,6 +14,8 @@ from autonomous_rc.core.types import ControlCommand
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 
 _TURN_MEMORY_FRAMES = 5  # tracked frames whose median wheel defines "the turn we were in"
+_SURE_CONFIDENCE = 0.2  # share of the picture rows with a dash, below which one frame may not undo a turn
+_SURE_HOLD_S = 0.25  # how long the last clearly seen turn is kept through such frames
 _ERROR_PER_RAD = 0.766  # lateral_error per radian of yaw near the image centre (focal_ratio / 0.5)
 _HARD_TURN = 25.0  # wheel percent from the middle beyond which the map may not steer against the camera
 _LOST_STOP_RAMP_S = 0.3  # after the hold window the car rolls to a stop within this time
@@ -62,6 +64,8 @@ class PidSpeedController:
         self._state = SteeringControllerState()
         self._last_debug: ControllerDebug | None = None
         self._recent_wheels: deque[float] = deque(maxlen=_TURN_MEMORY_FRAMES)
+        self._sure_at: float | None = None
+        self._sure_offset = 0.0
         self._lost_since: float | None = None
         self._holding_turn = False
         self._car = CarModel(CarParams.from_control(control_cfg))
@@ -118,6 +122,7 @@ class PidSpeedController:
         self._state = SteeringControllerState()
         self._last_debug = None
         self._recent_wheels.clear()
+        self._sure_at = None
         self._lost_since = None
         self._holding_turn = False
         self._car.reset()
@@ -187,7 +192,10 @@ class PidSpeedController:
             # A yaw of 1 rad moves the lookahead point by _ERROR_PER_RAD and the heading by 4/pi.
             pending = cfg.delay_comp * self._pending_yaw(ts)
             if lane.valid:
+                seen = offset
                 offset -= pending * (cfg.kp * _ERROR_PER_RAD + cfg.preview_steer_gain * 4.0 / math.pi)
+                if abs(error) > cfg.delay_comp_keep_error and seen * error > 0.0:
+                    offset = max(0.0, offset) if error > 0.0 else min(0.0, offset)
         if offset < 0.0:
             # The real car turns less per wheel percent to the left (smaller mechanical stop).
             offset *= cfg.left_steer_gain
@@ -210,6 +218,16 @@ class PidSpeedController:
                 self._holding_turn = True
             elif not lost and held * offset >= 0.0 and abs(held) > abs(offset):
                 offset = held  # coasting error decays toward zero; do not unwind the turn with it
+
+        if cfg.coast_hold_turn > 0.0 and lane.valid:
+            if lane.status == TrackingStatus.TRACKING and lane.confidence >= _SURE_CONFIDENCE:
+                self._sure_at = ts
+                self._sure_offset = max(-50.0, min(50.0, offset))
+            elif self._sure_at is not None and 0.0 <= ts - self._sure_at <= _SURE_HOLD_S:
+                turn = self._sure_offset
+                towards_line = turn * error >= 0.0
+                if towards_line and abs(turn) >= cfg.coast_hold_turn and offset * turn < turn * turn:
+                    offset = turn  # nothing was really seen that asks for less turn or for the other side
 
         target_wheel = max(0.0, min(100.0, 50.0 + offset))
         trust = hint.weight if hint is not None and lane.status == TrackingStatus.TRACKING else 0.0

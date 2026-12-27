@@ -289,3 +289,42 @@ def test_car_model_follows_the_measured_curve_both_ways(repo_root: Path) -> None
         percent = 100.0 * (byte - low) / (high - low)
         assert params.gross_speed(percent) == pytest.approx(speed)
         assert params.throttle_for(speed) == pytest.approx(percent)
+
+
+def _turn_then_lose_sight(default_config: AppConfig, hold: float, seen: float = 0.6, frames: int = 8) -> list[float]:
+    """Wheel while the line is gone right after a hard turn began; the turn already sent is still on its way."""
+    control = replace(
+        default_config.control, kp=60.0, ki=0.0, kd=0.0, max_wheel_step=60.0, delay_comp=1.3, coast_hold_turn=hold
+    )
+    ctrl = PidSpeedController(control)
+    for i in range(4):
+        ctrl.compute(_lane(seen), timestamp=i * 0.04)
+    return [
+        ctrl.compute(_lane(0.08 * seen, status=TrackingStatus.COASTING), timestamp=(4 + i) * 0.04).wheel for i in range(frames)
+    ]
+
+
+def test_short_loss_of_sight_does_not_turn_the_wheel_to_the_other_side(default_config: AppConfig) -> None:
+    assert min(_turn_then_lose_sight(default_config, 0.0)) < 50.0  # the fault of the first real v7 drive
+    held = _turn_then_lose_sight(default_config, 12.0)
+    assert min(held[:6]) > 60.0
+    mirrored = _turn_then_lose_sight(default_config, 12.0, seen=-0.6)
+    assert max(mirrored[:6]) < 40.0
+
+
+def test_turn_kept_without_sight_ends_after_a_quarter_second(default_config: AppConfig) -> None:
+    wheels = _turn_then_lose_sight(default_config, 12.0, frames=12)
+    assert wheels[5] > 60.0 and abs(wheels[-1] - 50.0) < 12.0
+
+
+def test_delay_compensation_never_steers_away_from_a_far_line(default_config: AppConfig) -> None:
+    def last_wheel(keep_error: float) -> float:
+        control = replace(
+            default_config.control, kp=60.0, ki=0.0, kd=0.0, max_wheel_step=100.0, delay_comp=1.5,
+            plant_delay_s=0.4, plant_curvature_right=40.0, plant_speed_mps=1.0, delay_comp_keep_error=keep_error,
+        )
+        ctrl = PidSpeedController(control)
+        return min(ctrl.compute(_lane(0.9), timestamp=i * 0.04).wheel for i in range(40))
+
+    assert last_wheel(1.0) < 50.0
+    assert last_wheel(0.7) >= 50.0

@@ -190,6 +190,11 @@ three runs and 12 in the fourth.
 
 - The simulator is a model. It has no wheel slip and no uneven floor, and our throttle curve above byte 160 is estimated.
 - The turning radius differed between real runs (left 13 to 15 cm, right 9 to 10 cm), which is why the disturbance test exists.
-- Version 7 has not been driven on the real car. Its laps are a prediction.
+- Version 7 has one real drive (`live_20261227_113401`, a new pink board, limit 45 %): 6 laps counted in 60 s, laps of 7.7 to 8.0 s
+  after the first, and the lane left twice in the turn after the left straight. The line left the picture and the wheel jumped from
+  full right to full left. Now the last clearly seen turn is kept for 0.25 s (`coast_hold_turn`) and delay compensation cannot steer
+  away from a far line (`delay_comp_keep_error`). Simulator, a copy of that board, 24 runs of 15 s with the view blurred for 2 to 4
+  frames in turns: runs without leaving the lane went from 7 to 20 at 55 %, and from 1 to 16 at 100 %. The fix has not been
+  driven on the real car yet.
 - On board 1 the wheels cross the inner line in every version we tried.
 - Using the learned track map to plan the speed was tested as well and saved no time: the camera already brakes in time.
