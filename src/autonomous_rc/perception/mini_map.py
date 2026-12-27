@@ -9,11 +9,13 @@ from typing import Any
 import cv2
 import numpy as np
 
-_BORDER_BGR = (235, 235, 235)
-_LINE_BGR = (90, 230, 90)
-_CAR_BGR = (0, 165, 255)
-_STATE_BGR = {"LEARNING": (0, 200, 255), "LOCKED": (60, 210, 60), "RELOCKING": (60, 60, 240)}
-_BACKGROUND = 0.40  # brightness left of the picture behind the panel
+from autonomous_rc.perception.hud_text import GREEN, INK, ORANGE, YELLOW, put_text, text_width
+
+_BORDER_BGR = INK
+_LINE_BGR = YELLOW
+_CAR_BGR = ORANGE
+_STATE_BGR = {"LEARNING": YELLOW, "LOCKED": GREEN, "RELOCKING": ORANGE}
+_BACKGROUND = 0.30  # brightness left of the picture behind the panel
 
 
 class MiniMap:
@@ -55,11 +57,9 @@ class MiniMap:
         cv2.fillPoly(panel, [np.rint(arrow).astype(np.int32)], _CAR_BGR, cv2.LINE_AA)
 
         state = str(track_map["state"])
-        font, scale = cv2.FONT_HERSHEY_SIMPLEX, size / 420.0
-        cv2.putText(panel, state, (4, text_h - 2), font, scale, _STATE_BGR.get(state, _BORDER_BGR), 1, cv2.LINE_AA)
-        lap = f"LAP {int(track_map['laps']) + 1}"
-        text_w = cv2.getTextSize(lap, font, scale, 1)[0][0]
-        cv2.putText(panel, lap, (size - text_w - 4, text_h - 2), font, scale, _BORDER_BGR, 1, cv2.LINE_AA)
+        put_text(panel, state, (6, text_h), 0.75 * text_h, _STATE_BGR.get(state, _BORDER_BGR), bold=True)
+        lap = f"LAP {max(int(track_map['laps']), len(track_map.get('passes', ()))) + 1}"
+        put_text(panel, lap, (size - text_width(lap, 0.75 * text_h) - 6, text_h), 0.75 * text_h, _BORDER_BGR)
 
     def _to_panel(self, x: float, y: float, width: int, height: int, text_h: int) -> np.ndarray:
         cx, cy = self._middle
@@ -85,7 +85,7 @@ class MiniMap:
         room = np.array([height - text_h, width]) - 14.0
         self._scale = float(np.min(room / np.maximum(high - low, 0.25)))
         self._lines = np.zeros((height, width, 3), dtype=np.uint8)
-        thick = max(1, width // 150)
+        thick = max(1, width // 110)
         shapes: list[tuple[Sequence[Any] | np.ndarray, tuple[int, int, int]]] = [(b, _BORDER_BGR) for b in borders]
         if line.ndim == 2 and len(line):
             shapes.append((line[:, :2], _LINE_BGR))
