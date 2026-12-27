@@ -6,6 +6,10 @@
 aliases:
   white_board: "white_70x100_a"
   pink_board: "pink_70x100"
+  # The numbers written on the boards; the long white board has none.
+  "1": "white_70x100_b"
+  "2": "white_70x100_a"
+  "4": "pink_70x100"
 
 tracks:
   pink_70x100:

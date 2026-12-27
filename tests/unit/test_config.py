@@ -330,6 +330,19 @@ def test_live_v5_changes_the_line_but_no_speed_or_byte_of_v3(repo_root: Path) ->
     assert not v3.mapping.visual_odometry and v3.simulation.camera_forward_m == 0.0  # v3 drives as before
 
 
+def test_live_v6_is_faster_but_never_beyond_the_tried_bytes_in_turns(repo_root: Path) -> None:
+    v5, v6 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v5", "v6"))
+    assert (v6.steering, v6.safety, v6.protocol, v6.car) == (v5.steering, v5.safety, v5.protocol, v5.car)
+    turn = [_byte(c, c.control.min_speed + c.control.turn_throttle_boost) for c in (v5, v6)]
+    assert turn[0] < turn[1] <= 155  # 155 is the fastest byte driven on a track
+    assert _byte(v6, v6.control.max_speed) <= 165
+    assert v6.control.kp < v5.control.kp and v6.control.left_steer_gain < v5.control.left_steer_gain
+    sim, control = v6.simulation, v6.control
+    for degrees, bend in ((sim.left_max_steer_deg, control.plant_curvature_left), (sim.right_max_steer_deg, control.plant_curvature_right)):
+        assert math.tan(math.radians(degrees)) / sim.wheelbase_m == pytest.approx(bend, rel=0.01)
+    assert sim.steer_center_error_pct == -3.2 and v6.mapping.enabled is False
+
+
 @pytest.mark.parametrize(
     "curve",
     ["[[138, 0.0], [155, 0.4]]", "[[140, 0.0], [175, 0.7]]", "[[138, 0.0], [150, 0.5], [175, 0.4]]", "[1, 2]", "7"],

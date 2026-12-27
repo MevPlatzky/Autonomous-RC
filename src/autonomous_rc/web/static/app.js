@@ -8,9 +8,10 @@ const store = {
 const CLIENT = store.get("rc-client") || [...crypto.getRandomValues(new Uint8Array(12))].map(b => b.toString(16).padStart(2, "0")).join("");
 store.set("rc-client", CLIENT);
 
+// The numbers are the ones written on the boards, in this order; the long white board has none.
 const TRACKS = {
-  pink_70x100: ["לוח ורוד", "70×100 ס״מ"], white_70x100_a: ["לוח לבן א׳", "70×100 ס״מ"],
-  white_70x100_b: ["לוח לבן ב׳", "70×100 ס״מ"], white_45x130: ["לוח לבן ארוך", "45×130 ס״מ"],
+  white_70x100_b: ["מסלול 1, לבן", "70×100 ס״מ"], white_70x100_a: ["מסלול 2, לבן", "70×100 ס״מ"],
+  pink_70x100: ["מסלול 4, ורוד", "70×100 ס״מ"], white_45x130: ["לבן ארוך", "45×130 ס״מ"],
 };
 const STATUS = {
   connecting: "מתחבר", ready: "מוכן", tracking: "עוקב", holding: "מחזיק פנייה", lost: "אבד קו", waiting: "ממתין לווידאו / שיהוק רשת",
@@ -89,11 +90,12 @@ async function showSetup() {
   try {
     const i = await getInfo();
     if (!$("trackList").children.length) {
-      i.tracks.forEach((t, n) => {
+      const order = Object.keys(TRACKS), place = t => (order.indexOf(t.name) + order.length + 1) % (order.length + 1);  // unknown: last
+      [...i.tracks].sort((a, b) => place(a) - place(b)).forEach(t => {
         const [title, size] = TRACKS[t.name] || [t.name, `${t.width_cm}×${t.height_cm} ס״מ`];
         const label = el("label");
         label.innerHTML = `<input type="radio" name="track"><span>${trackIcon(t)}<div><b></b><small></small></div></span>`;
-        Object.assign(label.firstChild, { value: t.name, checked: n === 0, disabled: !t.available });
+        Object.assign(label.firstChild, { value: t.name, checked: t.name === i.tracks[0].name, disabled: !t.available });
         label.querySelector("b").textContent = title;
         label.querySelector("small").textContent = t.available ? size : "תמונת המסלול חסרה";
         $("trackList").append(label);
@@ -143,7 +145,7 @@ function chosenConfig() {
   const saved = store.get("rc-config");
   return info.configs.some(c => c.name === saved) ? saved : info.config;
 }
-const CONFIG_NOTES = { 5: "פנייה מאוחרת", 4: "מהירה בישורת" };
+const CONFIG_NOTES = { 6: "מהירה וחלקה", 5: "פנייה מאוחרת" };
 function configLabel(name) {
   const version = /^config\.live_v(\d+)\.yaml$/.exec(name)?.[1];
   const notes = [CONFIG_NOTES[version], name === info.config && "ברירת מחדל", info.configs.find(c => c.name === name)?.experimental && "ניסיונית"].filter(Boolean);

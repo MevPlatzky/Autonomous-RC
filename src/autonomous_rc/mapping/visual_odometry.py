@@ -59,6 +59,17 @@ class Lens:
         return np.column_stack([u * width + 0.5 * width, v * width + 0.5 * height]).astype(np.float32)
 
 
+def working_picture(image: np.ndarray) -> np.ndarray:
+    """The small grey picture everything is measured in. A working picture stays as it is."""
+    h, w = image.shape[:2]
+    while image.shape[1] >= 2.5 * _WIDTH:  # halving is fast and, unlike skipping pixels, keeps edges smooth
+        image = cv2.resize(image, (image.shape[1] // 2, image.shape[0] // 2), interpolation=cv2.INTER_AREA)
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    if gray.shape[1] == _WIDTH:
+        return gray
+    return cv2.resize(gray, (_WIDTH, round(_WIDTH * h / w)), interpolation=cv2.INTER_LINEAR)
+
+
 class VisualMotion(NamedTuple):
     """Movement since the previous picture; None where the picture did not show it."""
 
@@ -91,11 +102,7 @@ class VisualOdometry:
         self._turn_noise = _TURN_NOISE
 
     def step(self, image: np.ndarray) -> VisualMotion:
-        h, w = image.shape[:2]
-        while image.shape[1] >= 2.5 * _WIDTH:  # halving is fast and, unlike skipping pixels, keeps edges smooth
-            image = cv2.resize(image, (image.shape[1] // 2, image.shape[0] // 2), interpolation=cv2.INTER_AREA)
-        gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
-        gray = cv2.resize(gray, (_WIDTH, round(_WIDTH * h / w)), interpolation=cv2.INTER_LINEAR)
+        gray = working_picture(image)
         last, self._last = self._last, gray
         if last is None or last.shape != gray.shape:
             return VisualMotion()

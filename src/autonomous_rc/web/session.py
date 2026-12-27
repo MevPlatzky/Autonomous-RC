@@ -25,7 +25,7 @@ from typing import Any
 from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
-from autonomous_rc.mapping import MAP_MODES, MapLog, TrackMapper, with_map_shown
+from autonomous_rc.mapping import MAP_MODES, MapLog, live_mapper, with_map_shown
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.types import LaneEstimate, SurfaceInfo, TrackingStatus
 from autonomous_rc.simulation import build_track, list_available_tracks
@@ -43,8 +43,8 @@ ACTIVE = ("RUNNING", "WAITING")  # WAITING: a stalled drive that goes on by itse
 # Offered in the UI, newest first. True marks a config that has not been proven on the real car: never the
 # default. Replaced versions stay on disk for looking at old runs, but offering them only invites mistakes.
 CONFIG_CHOICES = {
+    "config.live_v6.yaml": True,  # calmer steering, looks farther ahead, faster everywhere
     "config.live_v5.yaml": True,  # v3 with later turn-in
-    "config.live_v4.yaml": True,  # v3 with faster straights
     "config.live_v3.yaml": False,
 }
 DEFAULT_CONFIGS = (  # the first that exists
@@ -455,7 +455,7 @@ class DriveSession:
             live.set_mapper(None)
         elif req.action == "map_on":
             if live.track_map is None:
-                live.set_mapper(TrackMapper(with_map_shown(self._cfg)))
+                live.set_mapper(live_mapper(with_map_shown(self._cfg)))
         else:
             live.handle_key(_KEY[req.action])
         return None
@@ -878,5 +878,5 @@ class SessionManager:
             PidSpeedController(cfg.control),
             speed_cap=options.speed_cap,
             pause_on_lost=options.pause_on_lost and options.mode == "real",
-            mapper=TrackMapper(cfg) if cfg.mapping.enabled else None,
+            mapper=live_mapper(cfg),
         )

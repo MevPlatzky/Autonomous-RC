@@ -27,7 +27,7 @@ from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.hardware.protocol import UdpCommandClient
-from autonomous_rc.mapping import MAP_MODES, MapHint, MapLog, TrackMapper, with_map_shown
+from autonomous_rc.mapping import MAP_MODES, BackgroundMapper, MapHint, MapLog, TrackMapper, live_mapper, with_map_shown
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
@@ -74,7 +74,7 @@ class LiveSession:
         speed_cap: float = DEFAULT_CAP,
         pause_on_lost: bool = True,
         lost_timeout_s: float = LOST_TIMEOUT_S,
-        mapper: TrackMapper | None = None,
+        mapper: TrackMapper | BackgroundMapper | None = None,
     ) -> None:
         self._mapper = mapper
         self._backend_factory = backend_factory
@@ -97,6 +97,7 @@ class LiveSession:
     def close(self) -> None:
         """Stop burst (steering trim / throttle neutral) and release everything."""
         self.backend.close()
+        self.set_mapper(None)
 
     def poll_fault(self) -> bool:
         """Mirror the backend watchdog into the session state: a fault, or a stall that may still heal."""
@@ -184,8 +185,10 @@ class LiveSession:
             self._mapper = None
             return None
 
-    def set_mapper(self, mapper: TrackMapper | None) -> None:
+    def set_mapper(self, mapper: TrackMapper | BackgroundMapper | None) -> None:
         """Switch the track map on (it learns from here) or off. Call from the control thread."""
+        if isinstance(self._mapper, BackgroundMapper):
+            self._mapper.close()
         self._mapper = mapper
 
     @property
@@ -386,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
         PidSpeedController(cfg.control),
         speed_cap=args.max_speed_cap,
         pause_on_lost=not args.no_pause_on_lost,
-        mapper=TrackMapper(cfg) if cfg.mapping.enabled else None,
+        mapper=live_mapper(cfg),
     )
     recorder: RaceRecorder | None = None
     map_log = MapLog()

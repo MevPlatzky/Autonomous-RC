@@ -6,6 +6,7 @@ from dataclasses import replace
 import importlib.util
 from pathlib import Path
 import sys
+import time
 from typing import Any
 
 import numpy as np
@@ -17,7 +18,7 @@ from autonomous_rc.control import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.hardware.protocol import UdpCommandClient
 from autonomous_rc.hardware.rtsp_reader import LatestFrameGrabber
-from autonomous_rc.mapping import MapLog, TrackMapper, with_map_mode
+from autonomous_rc.mapping import BackgroundMapper, MapLog, TrackMapper, live_mapper, with_map_mode
 from autonomous_rc.perception import LaneDetector, OverlayRenderer
 from autonomous_rc.perception.types import TrackingStatus
 from conftest import FakeVideoCapture, MockUdpTransport, make_white_board_frame
@@ -421,6 +422,42 @@ def test_speed_cap_cuts_straights_and_leaves_turn_throttle_alone(live: Any, repo
     turn = ControlCommand(wheel=100.0, speed=cfg.control.min_speed + cfg.control.turn_throttle_boost)
     assert [sent(straight, cap) for cap in (45.0, 73.0, 100.0)] == [155, 165, 175]
     assert [sent(turn, cap) for cap in (45.0, 73.0, 100.0)] == [149, 149, 149]
+
+
+def test_a_shown_map_runs_in_its_own_process(live: Any, repo_root: Path) -> None:
+    """In the control loop it cut the real car from 25 to 18 commands per second."""
+    cfg = load_config(repo_root / "config.live_v5.yaml")
+    assert live_mapper(cfg) is None
+    assert isinstance(live_mapper(with_map_mode(cfg, "assist")), TrackMapper)
+    mapper = live_mapper(with_map_mode(cfg, "show"))
+    assert isinstance(mapper, BackgroundMapper)
+    session, _ = _session(live, cfg, mapper=mapper)
+    assert session.track_map is not None and session.map_report["closure_time_s"] is None
+    session.handle_key(ord(" "))
+    lanes, deadline = 0, time.monotonic() + 30.0
+    while time.monotonic() < deadline and mapper.snapshot()["speed"] == 0.0:
+        _feed(session, GOOD, lanes, 1)
+        lanes += 1
+        time.sleep(0.02)
+    assert session.track_map["speed"] > 0.0  # the process answers
+    assert set(session.track_map) == set(TrackMapper(cfg).snapshot())  # complete before any road is known
+    session.set_mapper(None)
+    assert session.track_map is None
+    mapper._process.join(10.0)
+    assert mapper._process.exitcode == 0
+
+
+def test_a_slow_map_process_skips_pictures_instead_of_waiting(repo_root: Path) -> None:
+    cfg = with_map_mode(load_config(repo_root / "config.live_v5.yaml"), "show")
+    mapper = BackgroundMapper(cfg)
+    try:
+        lane = LaneDetector(cfg.perception).detect(FramePacket(timestamp=0.0, frame_idx=0, image=GOOD))
+        for _ in range(20):  # the process is still starting
+            mapper.update(lane, 0.0, (640, 360), GOOD)
+            mapper.note_sent(ControlCommand(50.0, 50.0))
+        assert mapper.skipped >= 10
+    finally:
+        mapper.close()
 
 
 @pytest.mark.parametrize(("mode", "expected"), [("show", ["send", "map"]), ("assist", ["map", "send"])])
