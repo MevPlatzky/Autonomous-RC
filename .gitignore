@@ -16,3 +16,8 @@ runs/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Own sign pictures and generated training pictures
+my_signs/
+datasets/
+*.pt
