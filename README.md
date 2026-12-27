@@ -6,7 +6,8 @@ A small Wi-Fi toy car with a camera drives laps on a poster-board track by itsel
 dashed line, and steers the car about 25 times a second. Nobody touches the controls.
 
 ![Real run on board 4: the car's camera with the detected lane, and the same moment from above](docs/images/real_board4.jpg)
-*A real run. Left: what the car sees, with the detected line in yellow and the learned map. Right: the same moment from above.*
+*A real run. Left: what the car sees, with the detected line in yellow and the learned map. Right: the same moment from above.
+In all real-run pictures here, the current version drew the markings on the recorded film.*
 
 ## Results
 
@@ -39,6 +40,13 @@ python scripts/run_web.py
 ```
 
 Open the address it prints, on the PC or on a phone in the same Wi-Fi. Choose the simulator or the real car and press **START**.
+
+| Home | New drive |
+|---|---|
+| ![Home screen](docs/images/web_home.jpg) | ![Choosing the car, the board and the top speed](docs/images/web_setup.jpg) |
+
+![Driving screen, here with the simulator](docs/images/web_drive.jpg)
+*The driving screen, here with the simulator: steering, camera with the detected line and the map, speed, lap and time. The app is in Hebrew.*
 
 - **Real car:** first join the car's Wi-Fi (`FPV-...`). Keep a finger on **ESTOP** (`X`).
 - **Simulator:** needs the board photos from the course in `reference/images/` (`1`, `2`, `7` and `8.jpeg`). They are not in this repository.
