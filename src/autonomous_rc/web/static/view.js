@@ -129,3 +129,42 @@ const LiveView = (() => {
   new ResizeObserver(draw).observe(canvas);
   return { open, close, draw, get marksShown() { return shown; }, set marksShown(v) { shown = v; draw(); } };
 })();
+
+/* Two chequered flags of cloth beside the traffic light. They wave only while the car is still standing. */
+const RaceFlags = (() => {
+  const COLS = 8, ROWS = 6, STRIPS = 4, still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  let timer = 0;
+  // u: from the pole (0) to the free edge (1), v: down the cloth. Units: the flag is 100 wide and 115 high.
+  function point(u, v, t) {
+    const wave = Math.sin(u * 13 - t * 7 + v * 0.8) * 2.6 * Math.min(1, u * 3);
+    return [66 - u * 62 + v * 18 + wave * 0.35, 13 + u * 15 + v * (52 - u * 4) + wave];
+  }
+  function draw(canvas, t) {
+    const w = Math.round(canvas.clientWidth * devicePixelRatio), g = canvas.getContext("2d");
+    if (!w) return;
+    canvas.width = w; canvas.height = Math.round(w * 1.15);
+    g.scale(w / 100, w / 100);
+    const pole = g.createLinearGradient(74, 60, 79, 58);
+    pole.addColorStop(0, "#6f7278"); pole.addColorStop(0.45, "#ffffff"); pole.addColorStop(1, "#5a5d63");
+    g.strokeStyle = pole; g.lineWidth = 3.4; g.lineCap = "round";
+    g.beginPath(); g.moveTo(65, 9); g.lineTo(98, 111); g.stroke();
+    for (let c = 0; c < COLS; c++) for (let s = 0; s < STRIPS; s++) {
+      const a = (c + s / STRIPS) / COLS, b = (c + (s + 1) / STRIPS) / COLS + 0.004;
+      for (let r = 0; r < ROWS; r++) {
+        const v0 = r / ROWS, v1 = (r + 1) / ROWS + 0.004, fold = Math.cos((a + b) / 2 * 13 - t * 7 + v0 * 0.8);
+        const light = (c + r) % 2 ? 24 + 20 * Math.max(0, fold) : 196 + 58 * fold;
+        g.fillStyle = `rgb(${light},${light},${light + 3})`;
+        g.beginPath(); g.moveTo(...point(a, v0, t)); g.lineTo(...point(b, v0, t)); g.lineTo(...point(b, v1, t)); g.lineTo(...point(a, v1, t)); g.fill();
+      }
+    }
+    const ball = g.createRadialGradient(63, 6, 0.5, 64, 7, 4.5);
+    ball.addColorStop(0, "#ffffff"); ball.addColorStop(1, "#6f7278");
+    g.fillStyle = ball; g.beginPath(); g.arc(64, 7, 4.2, 0, 7); g.fill();
+  }
+  function frame(now) {
+    for (const canvas of document.querySelectorAll(".raceflag")) draw(canvas, now / 1000);
+    timer = still ? 0 : requestAnimationFrame(frame);
+  }
+  function stop() { cancelAnimationFrame(timer); timer = 0; }
+  return { wave() { stop(); frame(performance.now()); }, stop };
+})();

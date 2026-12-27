@@ -217,17 +217,20 @@ function startLights() {
   const step = left => {
     $("lights").dataset.left = left;
     text("lightsNum", left ? String(left) : "GO");
-    text("lightsSub", left ? "לחיצה נוספת מבטלת" : "");
-    if (!left) { pending = null; start(); lightTimer = setTimeout(() => { $("lights").hidden = true; }, 700); return; }
+    if (!left) {
+      pending = null; start(); RaceFlags.stop();
+      lightTimer = setTimeout(() => { $("lights").classList.add("up"); lightTimer = setTimeout(() => { $("lights").hidden = true; }, 350); }, 700);
+      return;
+    }
     Sound.light(false);
     lightTimer = setTimeout(step, LIGHT_MS, left - 1);
   };
-  $("lights").hidden = false;
+  $("lights").classList.remove("up"); $("lights").hidden = false; RaceFlags.wave();
   step(3); render(state);
 }
 function cancelLights() {
   if (!counting()) return;
-  pending = null;
+  pending = null; RaceFlags.stop();
   clearTimeout(lightTimer); $("lights").hidden = true;
   if (state) render(state);
 }

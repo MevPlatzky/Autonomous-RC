@@ -134,14 +134,15 @@ input[type=range] { flex: 1; min-width: 0; height: 32px; accent-color: var(--yel
 .btn.big { min-height: clamp(64px, 14vh, 110px); padding: 0 clamp(36px, 5vw, 84px); font: 700 clamp(26px, 3.4vw, 50px)/1 var(--num); }
 .btn.big.he { font-family: var(--text); font-size: clamp(20px, 2vw, 30px); }
 /* ---- traffic light ---- */
-.lights { position: absolute; inset: 0; z-index: 3; display: grid; grid-template-columns: auto auto; place-content: center; align-items: center; gap: 0 clamp(20px, 4vw, 56px); background: rgba(5,7,10,.55); text-align: center; }
-.lamps { display: grid; gap: clamp(6px, 1.4vh, 14px); padding: clamp(8px, 1.8vh, 18px); border-radius: 18px; background: var(--panel); border: 2px solid var(--line); }
-.lamps i { --c: var(--red); width: clamp(38px, 11vh, 104px); aspect-ratio: 1; border-radius: 50%; background: color-mix(in srgb, var(--c) 14%, #05070a); box-shadow: inset 0 0 0 3px #0006; transition: background .08s, box-shadow .08s; }
-.lamps .y { --c: var(--yellow); } .lamps .g { --c: var(--green); }
-.lights[data-left="3"] .r, .lights[data-left="2"] .r, .lights[data-left="2"] .y, .lights[data-left="1"] .y, .lights[data-left="0"] .g { background: var(--c); box-shadow: 0 0 46px var(--c); }
-.lights b { font-size: clamp(90px, 30vh, 280px); line-height: .9; min-width: 1.5em; }
-.lights[data-left="0"] b { color: var(--green); } .lights[data-left="0"] { background: transparent; }
-.lights p { grid-column: 1 / -1; color: #cfd8e4; font-size: 15px; min-height: 1.5em; margin-top: 10px; }
+.lights { position: absolute; z-index: 3; top: 0; left: 28%; width: 44%; display: flex; justify-content: center; align-items: flex-start; gap: 1.5%; direction: ltr; pointer-events: none; animation: lower .3s ease-out; transition: transform .35s ease-in; }
+.lights.up { transform: translateY(-105%); }
+@keyframes lower { from { transform: translateY(-105%); } }
+.lights svg { width: 52%; filter: drop-shadow(0 4px 8px #000a); }
+.lights .raceflag { width: 22%; height: auto; aspect-ratio: 1 / 1.15; margin-top: 2%; filter: drop-shadow(0 4px 6px #0009); } .raceflag.right { transform: scaleX(-1); }
+.lights .on { opacity: 0; transition: opacity .08s; }
+.lights[data-left="3"] .lamp-R .on, .lights[data-left="2"] .lamp-R .on, .lights[data-left="2"] .lamp-Y .on, .lights[data-left="1"] .lamp-Y .on, .lights[data-left="0"] .lamp-G .on { opacity: 1; }
+.lights text { font: 700 50px/1 var(--num, inherit); fill: #fff; stroke: #05070a; stroke-width: 7px; paint-order: stroke; }
+.lights[data-left="0"] text { fill: #a6f000; }
 
 /* ---- finish ---- */
 .flag { position: absolute; inset: 0 0 auto; height: clamp(22px, 7vh, 58px); --q: clamp(11px, 3.5vh, 29px);
