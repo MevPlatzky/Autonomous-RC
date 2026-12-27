@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 import math
 
@@ -38,6 +39,22 @@ class LightingProfile:
             shadow_angle_rad=float(rng.uniform(0.0, 2.0 * math.pi)),
             noise_std=float(noise_std),
         )
+
+
+@dataclass(frozen=True)
+class Sprite:
+    """A flat upright picture standing in the world: a sign, a figure, the back of a car."""
+
+    x_m: float
+    y_m: float
+    width_m: float
+    height_m: float
+    image: np.ndarray  # BGRA
+    bottom_m: float = 0.0  # height of its lower edge above the floor
+    facing_rad: float | None = None  # direction its front looks to; None: always turned to the camera
+
+
+_NEAREST_M = 0.02  # closer than this to the lens nothing is drawn
 
 
 class PerspectiveCameraRenderer:
@@ -177,6 +194,44 @@ class PerspectiveCameraRenderer:
         self._shadow_cache = (key, mask)
         return mask
 
+    def _draw_sprites(
+        self, frame: np.ndarray, view: np.ndarray, sprites: Sequence[Sprite], camera: tuple[float, float]
+    ) -> None:
+        """Draw upright pictures from far to near; `view` is the 3x4 world-to-camera matrix."""
+        near_first = sorted(sprites, key=lambda s: math.hypot(s.x_m - camera[0], s.y_m - camera[1]))
+        for s in reversed(near_first):
+            to_camera = math.atan2(camera[1] - s.y_m, camera[0] - s.x_m)
+            facing = to_camera if s.facing_rad is None else s.facing_rad
+            if math.cos(facing - to_camera) < 0.1:  # seen from behind or from the edge
+                continue
+            # Someone who looks at the picture has its left side at +90 degrees of where it faces, mirrored.
+            ax, ay = -math.sin(facing) * 0.5 * s.width_m, math.cos(facing) * 0.5 * s.width_m
+            top, low = s.bottom_m + s.height_m, s.bottom_m
+            corners = np.array([
+                [s.x_m - ax, s.y_m - ay, top, 1.0], [s.x_m + ax, s.y_m + ay, top, 1.0],
+                [s.x_m + ax, s.y_m + ay, low, 1.0], [s.x_m - ax, s.y_m - ay, low, 1.0],
+            ])
+            seen = corners @ view.T
+            if seen[:, 2].min() < _NEAREST_M:
+                continue
+            px = np.column_stack([
+                self._fx * seen[:, 0] / seen[:, 2] + self._cx, self._fy * seen[:, 1] / seen[:, 2] + self._cy
+            ])
+            x1, y1 = np.maximum(np.floor(px.min(axis=0)).astype(int), 0)
+            x2, y2 = np.minimum(np.ceil(px.max(axis=0)).astype(int) + 1, (self.width, self.height))
+            if x2 - x1 < 1 or y2 - y1 < 1:
+                continue
+            image = s.image
+            while image.shape[0] > 3.0 * (px[:, 1].max() - px[:, 1].min()) and min(image.shape[:2]) > 8:
+                image = cv2.resize(image, None, fx=0.5, fy=0.5, interpolation=cv2.INTER_AREA)
+            h, w = image.shape[:2]
+            source = np.float32([[0, 0], [w, 0], [w, h], [0, h]])
+            warp = cv2.getPerspectiveTransform(source, np.float32(px - (x1, y1)))
+            patch = cv2.warpPerspective(image, warp, (int(x2 - x1), int(y2 - y1)), flags=cv2.INTER_LINEAR)
+            alpha = patch[:, :, 3:].astype(np.float32) / 255.0
+            area = frame[y1:y2, x1:x2]
+            area[:] = (patch[:, :, :3] * alpha + area * (1.0 - alpha)).astype(np.uint8)
+
     def render(
         self,
         x_m: float,
@@ -185,6 +240,7 @@ class PerspectiveCameraRenderer:
         *,
         lighting: LightingProfile | None = None,
         rng: np.random.Generator | None = None,
+        sprites: Sequence[Sprite] = (),
     ) -> np.ndarray:
         """Render a single BGR FPV image from the car pose (no horizontal mirror)."""
         cy = math.cos(yaw_rad)
@@ -233,6 +289,10 @@ class PerspectiveCameraRenderer:
                 borderValue=self._floor_bgr,
             )
             frame[self._v_horizon :, :] = ground
+
+        if sprites:
+            view = np.array([[r00, r01, r02, t0], [r10, r11, r12, t1], [r20, r21, r22, t2]])
+            self._draw_sprites(frame, view, sprites, (x_m, y_m))
 
         if self._map_x is not None and self._map_y is not None:
             frame = cv2.remap(

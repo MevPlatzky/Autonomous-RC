@@ -1,0 +1,82 @@
+# What happens on the drawn city board. Add your own scenario by copying a block.
+#
+# at:      metres from the start along the route        side: metres from the middle line, > 0 right
+# things:  obstacle | person | car | light | stop | speed_limit | end_limit | warning | parking
+# person:  walks from `side` to `to` at `speed` m/s once the car is `when_near` metres away
+# car:     drives along at `speed` m/s; `stops_after` seconds it parks (leave out: never)
+# light:   red for `red` s, then green for `green` s, starting with red; `at` is where the light stands
+# The straights of the ring lie at 0.55-1.05, 1.55-1.65 and 2.15-2.65 in both directions. Something that must be
+# seen from standstill (a light!) belongs at the end of a straight; in a bend the camera looks past it.
+# expect:  pass = the car must get this far (metres);  stops = how often it must have stopped at least
+plain:
+  things: []
+  expect: {pass: 3.0}
+
+stop_sign:
+  things:
+    - {kind: stop, at: 1.0, side: 0.13}
+  expect: {pass: 2.2, stops: 1}
+
+red_light:
+  things:
+    - {kind: light, at: 1.0, side: 0.13, red: 11.0, green: 60.0}
+  expect: {pass: 2.0, stops: 1}
+
+green_light:
+  things:
+    - {kind: light, at: 1.0, side: 0.13, red: 0.0, green: 60.0}
+  expect: {pass: 2.2, stops: 0}
+
+pedestrian_crosses:
+  things:
+    - {kind: person, at: 1.0, side: 0.16, to: -0.18, speed: 0.10, when_near: 0.60}
+  expect: {pass: 2.0, stops: 1}
+
+pedestrian_waits:
+  things:
+    - {kind: person, at: 1.0, side: 0.17}
+  expect: {pass: 2.2, stops: 0}
+
+obstacle_right:
+  things:
+    - {kind: obstacle, at: 1.0, side: 0.05, width: 0.03}
+  expect: {pass: 2.2, stops: 0}
+
+obstacle_left:
+  things:
+    - {kind: obstacle, at: 1.0, side: -0.05, width: 0.03}
+  expect: {pass: 2.2, stops: 0}
+
+road_blocked:
+  things:
+    - {kind: obstacle, at: 1.0, side: 0.0, width: 0.16}
+  expect: {pass: 0.7, stops: 1}
+
+slow_car:
+  things:
+    - {kind: car, at: 0.6, side: 0.05, speed: 0.10}
+  expect: {pass: 1.6, stops: 0}
+
+car_parks_ahead:
+  things:
+    - {kind: car, at: 0.6, side: 0.05, speed: 0.12, stops_after: 4.0}
+  expect: {pass: 2.0, stops: 1}
+
+speed_limit:
+  things:
+    - {kind: speed_limit, at: 0.7, side: 0.13, value: 30}
+    - {kind: end_limit, at: 1.6, side: 0.13}
+  expect: {pass: 2.4, stops: 0}
+
+rush_hour:
+  things:
+    - {kind: speed_limit, at: 0.5, side: 0.13, value: 30}
+    - {kind: person, at: 1.0, side: 0.16, to: -0.18, speed: 0.10, when_near: 0.60}
+    - {kind: obstacle, at: 1.6, side: 0.05, width: 0.03}
+    - {kind: stop, at: 2.6, side: 0.13}
+  expect: {pass: 2.9, stops: 2}
+
+late_obstacle:   # appears only 20 cm before the bumper: stop, back up, drive around
+  things:
+    - {kind: obstacle, at: 1.0, side: 0.05, width: 0.03, appears_near: 0.20}
+  expect: {pass: 1.6, stops: 1}

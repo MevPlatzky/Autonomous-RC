@@ -63,10 +63,11 @@ class OverlayRenderer:
         fps: float,
         profile_name: str,
         track_map: Mapping[str, Any] | None = None,
+        note: str | None = None,
     ) -> np.ndarray:
         """Return a new annotated BGR frame without mutating the input image.
 
-        `track_map` is TrackMapper.snapshot(); None draws no mini-map.
+        `track_map` is TrackMapper.snapshot(); None draws no mini-map. `note` says why the car does what it does.
 
         Note: In live driving, call render() strictly AFTER dispatching the control
         command (or on a decoupled thread) so visualization adds zero actuation latency.
@@ -82,6 +83,11 @@ class OverlayRenderer:
             self._draw_hud(out[:hud_h], lane, command.clamped(), fps, profile_name)
         if track_map is not None:
             self._mini_map.draw(out, track_map, hud_h)
+        if note:
+            size = 0.05 * h
+            x, y = round(0.02 * w), h - round(0.04 * h)
+            cv2.rectangle(out, (x // 2, round(y - 1.2 * size)), (round(x + text_width(note, size, bold=True) + x / 2), round(y + 0.4 * size)), PANEL, -1)
+            put_text(out, note, (x, y), size, YELLOW, bold=True)
         return out
 
     def _draw_lane(self, out: np.ndarray, lane: LaneEstimate) -> None:

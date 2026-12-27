@@ -9,6 +9,7 @@ from typing import Any
 
 import numpy as np
 
+from autonomous_rc.behavior import CityDriver, ObjectSensor
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.interfaces import CarBackend
 from autonomous_rc.core.types import ControlCommand, FramePacket
@@ -59,7 +60,13 @@ class AutonomousPipeline:
         controller: PidSpeedController,
         renderer: OverlayRenderer,
         mapper: TrackMapper | None = None,
+        city: CityDriver | None = None,
+        sensor: ObjectSensor | None = None,
     ) -> None:
+        if (city is None) != (sensor is None):
+            raise ValueError("The city driver needs an object sensor, and the sensor a driver")
+        self._city = city
+        self._sensor = sensor
         self._mapper = mapper
         self._detector = detector
         self._controller = controller
@@ -88,6 +95,7 @@ class AutonomousPipeline:
             fps=fps,
             profile_name=lane.profile_name,
             track_map=self._track_map(),
+            note=self._note(),
         )
         processing_ms = (time.perf_counter() - t0) * 1000.0
         return StepResult(
@@ -99,13 +107,24 @@ class AutonomousPipeline:
 
     def _decide(self, packet: FramePacket) -> tuple[LaneEstimate, ControlCommand]:
         lane = self._detector.detect(packet)
-        if self._mapper is None:
-            return lane, self._controller.compute(lane, packet.timestamp)
-        h, w = packet.image.shape[:2]
-        hint = self._mapper.update(lane, packet.timestamp, (w, h), packet.image)
-        command = self._controller.compute(lane, packet.timestamp, hint)
-        self._mapper.note_sent(command)
+        hint = None
+        if self._mapper is not None:
+            h, w = packet.image.shape[:2]
+            hint = self._mapper.update(lane, packet.timestamp, (w, h), packet.image)
+        if self._city is None or self._sensor is None:
+            command = self._controller.compute(lane, packet.timestamp, hint)
+        else:
+            self._city.observe(self._sensor.look(packet, lane), packet.timestamp)
+            lane = self._city.shift_lane(lane, (packet.image.shape[1], packet.image.shape[0]))
+            command = self._city.limit(self._controller.compute(lane, packet.timestamp, hint))
+            self._controller.note_sent(command)
+            self._city.note_sent(command, packet.timestamp)
+        if self._mapper is not None:
+            self._mapper.note_sent(command)
         return lane, command
+
+    def _note(self) -> str | None:
+        return self._city.decision.reason if self._city is not None else None
 
     def _track_map(self) -> dict[str, Any] | None:
         return self._mapper.snapshot() if self._mapper is not None else None
@@ -122,6 +141,8 @@ class AutonomousPipeline:
         self._controller.reset()
         if self._mapper is not None:
             self._mapper.reset()
+        if self._city is not None:
+            self._city.reset()
 
         total = 0
         tracked = 0
@@ -157,6 +178,7 @@ class AutonomousPipeline:
                     fps=ema_fps,
                     profile_name=lane.profile_name,
                     track_map=self._track_map(),
+                    note=self._note(),
                 )
                 processing_ms = (time.perf_counter() - t0) * 1000.0
                 result = StepResult(

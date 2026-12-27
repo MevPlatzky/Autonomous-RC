@@ -370,6 +370,47 @@ class MappingConfig:
 
 
 @dataclass(frozen=True)
+class BehaviorConfig:
+    """Traffic rules above lane keeping (behavior.CityDriver). Off unless the config enables it."""
+
+    enabled: bool = False
+    lane_offset_m: float = 0.0  # where to drive, from the middle line; > 0 is the right lane
+    half_road_m: float = 0.10  # middle line to the solid line
+    car_width_m: float = 0.04
+    camera_height_m: float = 0.039
+    may_cross_line: bool = True  # drive around things over the middle line
+    # Distances are from the camera, whose lens is about 3 cm behind the front bumper.
+    sight_m: float = 0.80  # sightings farther away are ignored
+    blind_m: float = 0.12  # closer things may be out of the picture and are remembered instead
+    gap_m: float = 0.10  # rest this far before an obstacle or a car
+    car_gap_m: float = 0.20  # behind a car: far enough to pull out if it stays there
+    person_gap_m: float = 0.12
+    sign_gap_m: float = 0.08
+    light_gap_m: float = 0.18  # the light stands this far behind its stop line, so that a waiting car sees it
+    side_margin_m: float = 0.015  # least free space beside an obstacle while passing it
+    extra_side_m: float = 0.015  # and this much more where the road is wide enough
+    border_margin_m: float = 0.005
+    back_up_m: float = 0.20  # longest way driven backwards to get room, if throttle.allow_reverse
+    back_up_speed: float = 45.0  # percent of the reverse range
+    avoid_from_m: float = 0.55  # start driving around this far ahead
+    passed_m: float = 0.08  # a thing this far behind the camera is behind the whole car
+    offset_step: float = 0.5  # sideways metres per driven metre
+    # Speeds. The real car cannot hold much less than about 0.1 m/s.
+    top_mps: float = 0.25  # on a free road; faster, the car cannot stop for what it sees late
+    crawl_mps: float = 0.08
+    careful_mps: float = 0.13
+    mps_per_sign_unit: float = 0.005  # a "30" sign means 0.15 m/s
+    limit_length_m: float = 1.0
+    warning_length_m: float = 0.40
+    stop_wait_s: float = 1.0
+    parked_after_s: float = 1.0
+    min_sightings: int = 2  # a single wrong detection must not stop the car
+    memory_s: float = 0.6
+    person_memory_s: float = 1.5
+    red_timeout_s: float = 20.0
+
+
+@dataclass(frozen=True)
 class AppConfig:
     """All sections of one YAML file."""
 
@@ -387,6 +428,7 @@ class AppConfig:
     recorder: RecorderConfig
     simulation: SimulationConfig = SimulationConfig()
     mapping: MappingConfig = MappingConfig()
+    behavior: BehaviorConfig = BehaviorConfig()
 
 
 def _require_section(data: dict[str, Any], name: str) -> dict[str, Any]:
@@ -1402,6 +1444,32 @@ def _parse_mapping(raw: dict[str, Any]) -> MappingConfig:
     return MappingConfig(**values)
 
 
+def _parse_behavior(raw: dict[str, Any]) -> BehaviorConfig:
+    if "behavior" not in raw:
+        return BehaviorConfig()
+    sec = _require_section(raw, "behavior")
+    defaults = BehaviorConfig()
+    unknown = set(sec) - set(vars(defaults))
+    if unknown:
+        raise ValueError(f"Unknown keys in 'behavior': {', '.join(sorted(map(str, unknown)))}")
+    values: dict[str, Any] = {}
+    for key in sec:
+        default = getattr(defaults, key)
+        if isinstance(default, bool):
+            values[key] = _require_bool(sec, key, "behavior")
+            continue
+        number = _require_int(sec, key, "behavior") if isinstance(default, int) else _require_float(sec, key, "behavior")
+        if number < 0 and key != "lane_offset_m":
+            raise ValueError(f"'behavior.{key}' must not be negative")
+        values[key] = number
+    cfg = BehaviorConfig(**values)
+    if abs(cfg.lane_offset_m) + 0.5 * cfg.car_width_m > cfg.half_road_m:
+        raise ValueError("'behavior.lane_offset_m' puts the car over the border of the road")
+    if cfg.camera_height_m <= 0.0 or cfg.crawl_mps <= 0.0:
+        raise ValueError("'behavior.camera_height_m' and 'behavior.crawl_mps' must be positive")
+    return cfg
+
+
 def load_config(path: str | Path = "config.yaml") -> AppConfig:
     """Load and strictly validate AppConfig from a YAML file."""
     cfg_path = Path(path)
@@ -1430,4 +1498,5 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
         recorder=_parse_recorder(raw),
         simulation=_parse_simulation(raw),
         mapping=_parse_mapping(raw),
+        behavior=_parse_behavior(raw),
     )

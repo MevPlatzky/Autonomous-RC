@@ -11,6 +11,7 @@ from typing import NamedTuple
 from autonomous_rc.config import ControlConfig
 
 _MAX_STEP_S = 0.04
+_REVERSE_SHARE = 0.25  # speed backwards / forwards at the same percentage (the reverse range starts lower)
 
 
 def interpolate(points: Sequence[tuple[float, float]], x: float) -> float:
@@ -140,7 +141,9 @@ class CarModel:
             dt = min(remaining, _MAX_STEP_S)
             remaining -= dt
             self.steer += dt / (p.steer_tau_s + dt) * ((wheel - self.trim - 50.0) / 50.0 - self.steer)
-            target = self.steady_speed(speed, abs(self.steer))
+            target = self.steady_speed(abs(speed), abs(self.steer))
+            if speed < 0.0:  # driving backwards; the share comes from a course mate's car, not measured on ours
+                target *= -_REVERSE_SHARE
             self.speed += dt / (p.speed_tau_s + dt) * (target - self.speed)
             curvature = p.curvature_right if self.steer > 0.0 else p.curvature_left
             turn = curvature * self.steer * self.speed * dt

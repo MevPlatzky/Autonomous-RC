@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 import math
 from pathlib import Path
@@ -14,7 +15,7 @@ from autonomous_rc.config import AppConfig, SimulationConfig
 from autonomous_rc.core.interfaces import CarBackend
 from autonomous_rc.core.types import BatteryLevel, ControlCommand, FramePacket, VideoMetadata
 from autonomous_rc.simulation.physics import BicycleCarPhysics
-from autonomous_rc.simulation.renderer import LightingProfile, PerspectiveCameraRenderer
+from autonomous_rc.simulation.renderer import LightingProfile, PerspectiveCameraRenderer, Sprite
 from autonomous_rc.simulation.tracks import TrackWorld, build_track
 
 if TYPE_CHECKING:
@@ -316,6 +317,10 @@ class SimulatorBackend(CarBackend):
         st = self._physics.state
         return st.x_m + forward_m * math.cos(st.yaw_rad), st.y_m + forward_m * math.sin(st.yaw_rad)
 
+    def _sprites(self) -> Sequence[Sprite]:
+        """Things standing on or beside the road; the plain race track has none."""
+        return ()
+
     def _record_metrics(self) -> bool:
         """Update evaluation-only track metrics. Return True if run must terminate."""
         st = self._physics.state
@@ -434,6 +439,7 @@ class SimulatorBackend(CarBackend):
             st.yaw_rad,
             lighting=self._lighting,
             rng=self._rng,
+            sprites=self._sprites(),
         )
         # Strict blindfold: emit ONLY pure FramePacket(timestamp, frame_idx, image).
         packet = FramePacket(timestamp=self._sim_time_s, frame_idx=self._frame_idx, image=image)
