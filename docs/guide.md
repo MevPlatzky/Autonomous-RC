@@ -130,7 +130,7 @@ Open the printed `PC` address, or the `Phone` address from a phone on the same W
 
 | Config | Turns / straights, highest byte | What it is | Real car |
 |---|---|---|---|
-| `config.live_v7.yaml` | 157 / 164 | v6 with a detector that keeps up with higher speed; braking by the distance it sees. **Clockwise only.** Raise the slider in steps: 45 %, 55 %, 100 % | twice at 45 %: first 6 laps and left the lane twice; after the fix 7 laps in 60 s, touched the outer line once |
+| `config.live_v7.yaml` | 157 / 164 | v6 with a detector that keeps up with higher speed; braking by the distance it sees. **Clockwise only.** Raise the slider in steps: 45 %, 55 %, 100 % | twice at 45 %: first 6 laps and left the lane twice; after the fix 7 laps in 60 s, touched the outer line once. Long white board at 60 %: 6.8 laps, stayed in the lane. Pink board 4 at 45 %: 5.8 laps, but crossed the outer line three times after a hairpin, so use v6 there |
 | `config.live_v6.yaml` (default) | 152 / 160 | calm steering that looks 20 cm ahead; full speed from 60 % on the slider | four full runs, 27 Dec 2026 |
 | `config.live_v5.yaml` | 149 / 149 | v3 with later turn-in, because v3 cut over the inner line at both hairpins | three runs of 50 to 60 s, 27 Dec 2026 |
 | `config.live_v4.yaml` | 149 / 175 | v3 with more throttle on straights | not driven |

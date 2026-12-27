@@ -17,21 +17,22 @@ The pictures come from our films from above, straightened, with the car removed.
 | Board | Laps in 60 s | Best lap | Driving version | Speed limit | Did it stay in the lane? | Recording |
 |---|---|---|---|---|---|---|
 | 6 | **7.7** | 7.5 s | 7 | 45 % | yes, touched the outer line once | `live_20261227_122213` |
-| 5 | **5.6** | 10.6 s | 6 | 60 % | yes, came close to the outer line once | `live_20261227_055439` |
+| 5 | **6.8** | 8.6 s | 7 | 60 % | yes | `live_20261227_152557` |
 | 4 | **5.4** | 10.8 s | 6 | 45 % | yes | `live_20261227_054727` |
 | 1 | **2.5** | 21.8 s | 3 | older scale | cut the inner line once, for 0.3 s | `live_20261227_042007` |
 
 **Do not compare boards by laps alone.** Board 6 has the easiest shape, with no hairpin turns. Board 1 was driven only
 with an early, slow version. On board 4 a second drive, with a 60 % limit, was slower
-(5.0 laps) and left the lane slightly at one hairpin. Board 2 (white, 70 x 100 cm) has not been driven by the real car yet.
+(5.0 laps) and left the lane slightly at one hairpin. Version 7 with a 45 % limit was faster there (5.8 laps, best
+lap 10.0 s), but crossed the outer line three times after the same hairpin, so it is not the record. Board 2 (white, 70 x 100 cm) has not been driven by the real car yet.
 
 ### Best lap by version
 
 | Board | Version 2 | Version 3 | Version 5 | Version 6 | Version 7 |
 |---|---|---|---|---|---|
-| 1 | - | 21.8 s | - | - | - |
-| 4 | 28.3 s | 20.9 s | 21.3 s | **10.8 s** | - |
-| 5 | - | 17.6 s | 18.7 s | **10.6 s** | - |
+| 1 | - | 21.8 s | - | - | 9.2 s, cut the inner line |
+| 4 | 28.3 s | 20.9 s | 21.3 s | **10.8 s** | 10.0 s, crossed the outer line |
+| 5 | - | 17.6 s | 18.7 s | 10.6 s | **8.6 s** |
 | 6 | - | - | 16.3 s | - | **7.5 s** |
 
 `-` means no full lap was measured.
