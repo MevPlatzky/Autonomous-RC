@@ -426,8 +426,9 @@ class DriveSession:
             if live.state.value != "RUNNING":  # the video stopped just now
                 return "no_video"
             self._reason = "running"
-            self._race.passes_seen = 0  # the camera counts laps from the place of this START
-            self._race.lap_started = self._race.elapsed
+            self._race.passes_seen = 0
+            if self.options.mode == "real" and live.track_map is not None:
+                self._race.lap_started = self._race.elapsed  # the camera counts from the place of this START
             if not self._race.active:
                 self._race.active = True
                 self._start_recording(live)

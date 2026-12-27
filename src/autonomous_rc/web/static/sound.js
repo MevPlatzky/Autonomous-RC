@@ -127,11 +127,11 @@ const Sound = (() => {
     [0, 0.13, 0.26].forEach(d => chord(t + 0.12 + d, 0.09, 523.3, 392));
     chord(t + 0.51, 0.24, 659.3, 523.3, 392); chord(t + 0.79, 0.11, 523.3, 392); chord(t + 0.93, 0.75, 784, 659.3, 523.3);
   }
-  function light(green) { unlock(); if (ready()) { const t = ctx.currentTime; tone(green ? 1047 : 523, t, green ? 0.5 : 0.2, 0.4, "triangle"); tone(green ? 2093 : 1047, t, green ? 0.35 : 0.12, 0.1); } }
+  function light(green) { unlock(); if (ready()) { const t = ctx.currentTime + 0.02; tone(green ? 1047 : 523, t, green ? 0.7 : 0.35, 0.7, "triangle"); tone(green ? 2093 : 1047, t, green ? 0.5 : 0.2, 0.2); } }
   function lap(best = false, delay = 0) {
     unlock(); if (!ready()) return;
-    const t = ctx.currentTime + delay, notes = best ? [784, 988, 1175, 1568] : [784, 1175];
-    notes.forEach((f, i) => { tone(f, t + i * 0.09, i === notes.length - 1 ? 0.5 : 0.14, 0.4, "triangle"); tone(f * 2, t + i * 0.09, 0.12, 0.1); });
+    const t = ctx.currentTime + 0.02 + delay, notes = best ? [784, 988, 1175, 1568] : [784, 1175];
+    notes.forEach((f, i) => { tone(f, t + i * 0.09, i === notes.length - 1 ? 0.8 : 0.22, 0.6, "triangle"); tone(f * 2, t + i * 0.09, 0.2, 0.16); });
   }
   function finish() {
     unlock(); if (!ready()) return;

@@ -278,7 +278,8 @@ table { width: 100%; border-collapse: collapse; font: 14px var(--num); direction
     grid-template-areas: "top top" "video video" "speed steer" "race race" "rot rot" "start estop"; }
   .topbar { flex-wrap: wrap; gap: 6px; } .topbar .btn { padding: 0 10px; font-size: 14px; } #trackChip, #recChip, .topbar .grow { display: none; }
   .video { aspect-ratio: 16/9; } .rotate { grid-area: rot; display: block; text-align: center; color: var(--yellow); font-weight: 600; }
-  .race { padding: 8px 10px; gap: 10px; flex-wrap: wrap; } .clock, .laps b { font-size: 32px; } .digits { font-size: 72px; } .veil .veil-sub { display: none; } .btn.big { min-height: 56px; }
+  .race { padding: 8px 10px; gap: 10px; flex-wrap: wrap; } .clock, .laps b { font-size: 32px; } .digits { font-size: 54px; } .speed { gap: 8px; padding: 10px; } .capnow small { font-size: 11px; }
+  .veil .veil-sub, .lapcards { display: none; } .btn.big { min-height: 56px; } .flag { --q: 9px; height: 18px; }
 }
 
 /* ---- between screens; nothing repeats while a car is driving ---- */
