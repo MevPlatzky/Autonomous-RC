@@ -18,4 +18,9 @@ def with_map_mode(config: AppConfig, mode: str | None) -> AppConfig:
     return replace(config, mapping=replace(config.mapping, enabled=mode != "off", assist=mode == "assist"))
 
 
-__all__ = ["MAP_MODES", "MapHint", "MapLog", "MapState", "TrackMapper", "with_map_mode"]
+def with_map_shown(config: AppConfig, mode: str | None = None) -> AppConfig:
+    """As with_map_mode, but None draws the map (without steering) unless the config already uses it."""
+    return with_map_mode(config, "show" if mode is None and not config.mapping.enabled else mode)
+
+
+__all__ = ["MAP_MODES", "MapHint", "MapLog", "MapState", "TrackMapper", "with_map_mode", "with_map_shown"]

@@ -21,7 +21,7 @@ if str(_SRC_DIR) not in sys.path:
 from autonomous_rc.config import AppConfig, ControlConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController, SteeringHint
 from autonomous_rc.core.types import ControlCommand, FramePacket
-from autonomous_rc.mapping import MAP_MODES, TrackMapper, with_map_mode
+from autonomous_rc.mapping import MAP_MODES, TrackMapper, with_map_mode, with_map_shown
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.perception.types import LaneEstimate
@@ -85,7 +85,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--frame-drop-prob", type=float, default=None, help="Override frame_drop_prob.")
     parser.add_argument(
-        "--map", choices=MAP_MODES, default=None, help="Track map: off, show (learn and draw only), assist (default: config)."
+        "--map",
+        choices=MAP_MODES,
+        default=None,
+        help="Track map: off, show (learn and draw only), assist (default: show with --record or --show).",
     )
     parser.add_argument("--track-image", type=Path, default=None, help="Optional custom board image path.")
     parser.add_argument("--no-previews", action="store_true", help="Skip saving runs/sim_tracks previews.")
@@ -322,7 +325,8 @@ def _apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
     rec = cfg.recorder
     if args.output_dir is not None:
         rec = replace(rec, output_dir=str(args.output_dir))
-    return with_map_mode(replace(cfg, simulation=sim, recorder=rec), args.map)
+    with_map = with_map_shown if args.record or args.show else with_map_mode  # nothing is drawn in a benchmark
+    return with_map(replace(cfg, simulation=sim, recorder=rec), args.map)
 
 
 def main(argv: list[str] | None = None) -> int:

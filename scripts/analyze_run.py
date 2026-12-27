@@ -38,7 +38,6 @@ CONFIG_ORDER = (
     "config.live_v3.yaml",
     "config.live_v2.yaml",
     "config.live_v1.yaml",
-    "config.night.yaml",
     "config.tuned.yaml",
     "config.yaml",
 )

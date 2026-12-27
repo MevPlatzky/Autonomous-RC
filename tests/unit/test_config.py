@@ -251,22 +251,14 @@ def test_invalid_driving_fields_rejected(
         load_config(_write_yaml(tmp_path, raw))
 
 
-@pytest.mark.parametrize("name", ["config.night.yaml", "config.night_fast.yaml"])
-def test_night_configs_keep_the_calibrated_car(repo_root: Path, name: str) -> None:
-    tuned = load_config(repo_root / "config.tuned.yaml")
-    night = load_config(repo_root / name)
-    assert (night.steering, night.throttle) == (tuned.steering, tuned.throttle)
-    assert (night.simulation, night.safety, night.protocol) == (tuned.simulation, tuned.safety, tuned.protocol)
-    assert (night.steering.center_byte, night.throttle.stop_byte) == (113, 128)
-    assert 0.3 <= night.control.lost_hold_s <= 0.6
-
-
 @pytest.mark.parametrize("name", ["config.live_v1.yaml", "config.live_v2.yaml", "config.live_v3.yaml"])
 def test_live_profile_loads_with_the_measured_car_and_untouched_calibration(repo_root: Path, name: str) -> None:
     live, base = load_config(repo_root / name), load_config(repo_root / "config.tuned.yaml")
     assert (live.steering, live.throttle, live.safety, live.protocol) == (
         base.steering, base.throttle, base.safety, base.protocol,
     )
+    assert (live.steering.center_byte, live.throttle.stop_byte) == (113, 128)
+    assert 0.3 <= live.control.lost_hold_s <= 0.6
     assert live.control.delay_comp > 0.0 and live.control.turn_throttle_boost > 0.0
     assert base.control.delay_comp == 0.0  # older configs drive exactly as before
     # The simulated car and the car model inside the controller must describe the same vehicle.
@@ -288,7 +280,7 @@ def test_out_of_range_delay_compensation_is_rejected(repo_root: Path, tmp_path: 
 @pytest.mark.parametrize(
     "name",
     [
-        "config.yaml", "config.tuned.yaml", "config.night.yaml",
+        "config.yaml", "config.tuned.yaml",
         "config.live_v1.yaml", "config.live_v2.yaml", "config.live_v3.yaml",
     ],
 )

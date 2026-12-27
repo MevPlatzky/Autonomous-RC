@@ -27,7 +27,7 @@ from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.hardware.protocol import UdpCommandClient
-from autonomous_rc.mapping import MAP_MODES, MapHint, MapLog, TrackMapper, with_map_mode
+from autonomous_rc.mapping import MAP_MODES, MapHint, MapLog, TrackMapper, with_map_shown
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
@@ -183,6 +183,10 @@ class LiveSession:
             LOG.exception("track map switched off")
             self._mapper = None
             return None
+
+    def set_mapper(self, mapper: TrackMapper | None) -> None:
+        """Switch the track map on (it learns from here) or off. Call from the control thread."""
+        self._mapper = mapper
 
     @property
     def track_map(self) -> dict[str, Any] | None:
@@ -346,7 +350,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-speed-cap", type=float, default=DEFAULT_CAP, help="Initial speed cap in percent (+/- adjusts live)."
     )
     parser.add_argument(
-        "--map", choices=MAP_MODES, default=None, help="Track map: off, show (learn and draw only), assist (default: config)."
+        "--map", choices=MAP_MODES, default=None, help="Track map: off, show (default: learn and draw only), assist."
     )
     parser.add_argument("--record", action="store_true", help="Save original.mp4, overlay.mp4, telemetry.csv.")
     parser.add_argument("--dry-run", action="store_true", help="Real camera, but no UDP packet is ever sent.")
@@ -370,7 +374,7 @@ def main(argv: list[str] | None = None) -> int:
         print("ERROR: --max-speed-cap must be in 0..100", file=sys.stderr)
         return 1
     try:
-        cfg = with_map_mode(load_config(args.config), args.map)
+        cfg = with_map_shown(load_config(args.config), args.map)
         detector = LaneDetector(cfg.perception, profile_name=args.profile)
     except (FileNotFoundError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)

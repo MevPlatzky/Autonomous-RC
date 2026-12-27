@@ -275,21 +275,44 @@ def test_config_is_chosen_per_session_from_a_fixed_list(serve: Callable[..., Api
     api = serve(real_backend_factory=FakeCar())
     info = api.get("/api/info")[1]
     assert info["config"] == "config.tuned.yaml"
-    listed = {c["name"]: c["experimental"] for c in info["configs"]}
-    live = [name for name in ("config.live_v3.yaml", "config.live_v2.yaml", "config.live_v1.yaml") if name in listed]  # optional files
-    assert info["configs"][: len(live)] == [{"name": name, "experimental": False} for name in live]
-    for name in live:
-        del listed[name]
-    assert listed == {
-        "config.live_v5.yaml": True, "config.live_v4.yaml": True, "config.night.yaml": False, "config.night_fast.yaml": True,
-        "config.tuned.yaml": False,
-    }
+    assert [(c["name"], c["experimental"]) for c in info["configs"]] == [
+        ("config.tuned.yaml", False),  # what this server was started with
+        ("config.live_v5.yaml", True), ("config.live_v4.yaml", True), ("config.live_v3.yaml", False),
+    ]
     assert info["throttle"]["config.live_v4.yaml"] == {"min_byte": 138, "max_byte": 175, "turn_pct": 28.9}
-    for bad in ("../config.night.yaml", "C:/x.yaml", "config.yaml", 7, ["config.night.yaml"]):
+    for bad in ("../config.live_v3.yaml", "C:/x.yaml", "config.live_v1.yaml", 7, ["config.live_v3.yaml"]):
         assert api.post("/api/session", {**REAL, "config": bad}) == (400, {"ok": False, "error": "bad_config"})
-    assert api.post("/api/session", {**REAL, "config": "config.night.yaml"})[0] == 201
-    assert api.state()["adv"]["config"] == "config.night.yaml"
+    assert api.post("/api/session", {**REAL, "config": "config.live_v3.yaml"})[0] == 201
+    assert api.state()["adv"]["config"] == "config.live_v3.yaml"
     assert api.post("/api/session", {**REAL, "config": "config.tuned.yaml"})[0] == 409  # never under a live session
+
+
+def test_the_map_is_shown_by_default_and_can_be_switched_off_while_driving(serve: Callable[..., Api]) -> None:
+    api = serve(real_backend_factory=FakeCar())
+    for bad in ("on", 1, ["show"], {}):
+        assert api.post("/api/session", {**REAL, "map": bad}) == (400, {"ok": False, "error": "bad_map"})
+    assert api.post("/api/session", REAL)[0] == 201
+    api.wait(lambda s: s["phase"] == "open" and s["adv"]["map"])
+    with Heart(api):
+        api.action("start")
+        api.wait(lambda s: s["race"]["elapsed"] > 0.2)
+        live = api.server.manager.current._live
+        assert live._mapper.steers is False
+        for action, shown in (("map_off", False), ("map_on", True), ("map_on", True)):
+            assert api.action(action)[0] == 200
+            state = api.state()
+            assert (state["adv"]["map"], state["state"]) == (shown, "RUNNING")
+        assert live._mapper.steers is False
+        assert api.post("/api/action", {"action": "map_off"}, "someone-else-123")[1]["error"] == "not_owner"
+
+
+def test_a_session_can_open_without_the_map(serve: Callable[..., Api]) -> None:
+    api = serve(real_backend_factory=FakeCar())
+    assert api.post("/api/session", {**REAL, "map": "off"})[0] == 201
+    api.wait(lambda s: s["phase"] == "open")
+    assert api.state()["adv"]["map"] is False
+    assert api.action("map_on")[0] == 200
+    assert api.state()["adv"]["map"] is True
 
 
 def _net_down(payload: bytes, address: tuple[str, int]) -> None:
@@ -723,10 +746,10 @@ def test_gallery_lists_plays_and_survives_corrupt_files(serve: Callable[..., Api
     assert api.raw("GET", f"/api/runs/{good.name}/play?t=abc")[0] == 400
 
 
-def test_default_config_prefers_live_then_night_then_tuned(tmp_path: Path) -> None:
+def test_default_config_prefers_the_newest_proven_version(tmp_path: Path) -> None:
     assert default_config_path(tmp_path).name == "config.tuned.yaml"
     for name in (
-        "config.tuned.yaml", "config.night.yaml", "config.live_v1.yaml", "config.live_v2.yaml", "config.live_v3.yaml",
+        "config.tuned.yaml", "config.live_v1.yaml", "config.live_v2.yaml", "config.live_v3.yaml",
     ):
         (tmp_path / name).write_text("")
         assert default_config_path(tmp_path).name == name
@@ -829,7 +852,7 @@ def test_other_stop_reasons_are_recorded(serve: Callable[..., Api], tmp_path: Pa
         session._live.process = boom
         api.wait(lambda s: s["phase"] == "error")
     meta = _recorded_run(api, tmp_path / "runs")[1]
-    assert meta["mapping"] is None  # mapping is off by default
+    assert meta["mapping"]["mode"] == "show"  # the map is drawn by default, without steering
     assert len(meta["stop_events"]) == 1 and cause in meta["stop_events"][0]["reason"]
 
 

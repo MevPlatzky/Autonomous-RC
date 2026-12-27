@@ -99,7 +99,8 @@ async function showSetup() {
         $("trackList").append(label);
       });
     }
-    text("setupCfg", configLabel(chosenConfig()));
+    fillConfigs($("setupCfg"));
+    $("setupCfg").value = chosenConfig();
   } catch (err) { $("setupErr").textContent = explain(err); }
   syncSetup(true);
 }
@@ -113,7 +114,10 @@ function syncSetup(modeChanged) {
   $("capOut").title = byte ? `byte ${byte}` : "";
   $("capHint").textContent = (byte ? `עד byte ${byte}. ` : "") + (real ? (cap < least ? `מתחת ל-${least}% הרכב עלול להיתקע בפניות.` : "אפשר להעלות ולהוריד גם בזמן הנסיעה.") : "אפשר להעלות ולהוריד גם בזמן הנסיעה.");
 }
-form.addEventListener("change", e => syncSetup(e.target.name === "mode"));
+form.addEventListener("change", e => {
+  if (e.target.id === "setupCfg") store.set("rc-config", e.target.value);
+  syncSetup(e.target.name === "mode" || e.target.id === "setupCfg");  // the speed cap depends on the config
+});
 $("cap").addEventListener("input", () => syncSetup(false));
 
 // The choice lasts as long as this browser tab. Without one, the server default is used.
@@ -139,7 +143,15 @@ function chosenConfig() {
   const saved = store.get("rc-config");
   return info.configs.some(c => c.name === saved) ? saved : info.config;
 }
-const configLabel = name => name + (info.configs.find(c => c.name === name)?.experimental ? " (ניסיוני)" : "");
+const CONFIG_NOTES = { 5: "פנייה מאוחרת", 4: "מהירה בישורת" };
+function configLabel(name) {
+  const version = /^config\.live_v(\d+)\.yaml$/.exec(name)?.[1];
+  const notes = [CONFIG_NOTES[version], name === info.config && "ברירת מחדל", info.configs.find(c => c.name === name)?.experimental && "ניסיונית"].filter(Boolean);
+  return (version ? `גרסה ${version}` : name) + (notes.length ? ` – ${notes.join(", ")}` : "");
+}
+function fillConfigs(select) {
+  if (!select.options.length) select.append(...info.configs.map(c => el("option", { value: c.name, textContent: configLabel(c.name) })));
+}
 
 let creating = false;
 async function openSession(options) {
@@ -391,7 +403,7 @@ async function reopen(options) {
 /* A config is loaded when a session opens, so switching reopens the session (stopped, at START). */
 async function showConfigs() {
   try { await getInfo(); } catch { return; }
-  if (!$("cfgSel").options.length) $("cfgSel").append(...info.configs.map(c => el("option", { value: c.name, textContent: configLabel(c.name) })));
+  fillConfigs($("cfgSel"));
   if (state) syncConfig(state);
 }
 function syncConfig(s) {
@@ -410,6 +422,7 @@ $("cfgSel").addEventListener("change", async () => {
   const ok = await reopen({
     ...JSON.parse(store.get("rc-options") || "{}"), config: name, mode: s.mode, track: s.track, direction: s.direction,
     speed_cap: s.mode === "real" ? realCap(name) : s.cap, auto_stop: s.race.auto_stop,
+    map: s.adv.map ? undefined : "off",  // undefined is not sent: the server's default
   });
   if (!ok) store.set("rc-config", before || "");
 });
@@ -426,6 +439,9 @@ function showSurface(f) {
 function advanced(s) {
   syncConfig(s);
   showSurface(s.adv.surface);
+  text("mapBtn", s.adv.map ? "מוצגת – לחיצה מכבה" : "כבויה – לחיצה מדליקה");
+  $("mapBtn").setAttribute("aria-pressed", s.adv.map);
+  $("mapBtn").disabled = s.phase !== "open" || !isOwner();
   const a = s.adv, ms = key => a.timing[key] === null ? "–" : a.timing[key].toFixed(1);
   const rows = ADV.map(([label, key]) => [label, Array.isArray(key) ? key.map(ms) : key ? a[key] : [a.kp, a.ki, a.kd].join(" / ")]);
   rows.push(["wheel raw", s.wheel], ["off track", s.race.off_track], ["shortcuts", s.race.shortcuts], ["error", s.error]);
@@ -446,6 +462,7 @@ onClick("viewBtn", () => { view = view === "overlay" ? "raw" : "overlay"; $("vie
 function syncMute() { text("muteBtn", Sound.muted ? "UNMUTE" : "MUTE"); $("muteBtn").setAttribute("aria-pressed", Sound.muted); }
 onClick("muteBtn", () => { Sound.setMuted(!Sound.muted); syncMute(); });
 onClick("advBtn", () => { $("adv").hidden = !$("adv").hidden; $("advBtn").setAttribute("aria-expanded", !$("adv").hidden); showConfigs(); if (state) advanced(state); });
+onClick("mapBtn", () => state && action(state.adv.map ? "map_off" : "map_on"));
 onClick("soundTest", () => { if (Sound.muted) toast("הצלילים מושתקים. לחצו UNMUTE."); else Sound.test(); });
 onClick("advClose", () => { $("adv").hidden = true; $("advBtn").setAttribute("aria-expanded", "false"); });
 

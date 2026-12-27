@@ -15,7 +15,7 @@ from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.car_model import CarModel, CarParams
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand
-from autonomous_rc.mapping import MapHint, MapLog, MapState, TrackMapper, with_map_mode
+from autonomous_rc.mapping import MapHint, MapLog, MapState, TrackMapper, with_map_mode, with_map_shown
 from autonomous_rc.mapping.geometry import LineSet, project_border
 from autonomous_rc.mapping.road_map import ClosedLap, KeyFrame, refine_road
 from autonomous_rc.mapping.visual_odometry import Lens, VisualMotion
@@ -473,6 +473,10 @@ def test_with_map_mode(cfg: AppConfig) -> None:
     assert [(m.enabled, m.assist) for m in (with_map_mode(cfg, x).mapping for x in ("off", "show", "assist"))] == [
         (False, False), (True, False), (True, True),
     ]
+    modes = [with_map_shown(base, x).mapping for x in (None, "off", "assist")]
+    assert [(m.enabled, m.assist) for m in modes] == [(True, False), (False, False), (True, True)]
+    assist = with_map_mode(base, "assist")
+    assert with_map_shown(assist) is assist  # a config that uses the map keeps its own mode
     show = TrackMapper(with_map_mode(cfg, "show"), synchronous=True)
     world = World(cfg)
     assert all(hint is None for _, hint in _until(world, show, 1.8))

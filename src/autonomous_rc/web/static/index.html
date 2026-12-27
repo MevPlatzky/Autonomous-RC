@@ -53,7 +53,7 @@
     </div>
     <div class="setup-go">
       <button class="btn go" type="submit">לעמדת הנהיגה <kbd class="en">SPACE</kbd></button>
-      <p class="cfgnow">קונפיג: <bdi class="en" id="setupCfg"></bdi></p>
+      <label class="cfgpick">גרסת נהיגה <select id="setupCfg"></select></label>
       <p class="err" id="setupErr" role="alert"></p>
     </div>
   </form>
@@ -126,10 +126,12 @@
   <aside id="adv" class="drawer" hidden aria-label="מצב מתקדם">
     <header><h3>מצב מתקדם</h3><button class="btn ghost" id="advClose" type="button">סגירה</button></header>
     <div class="advtools">
-      <label for="cfgSel">קונפיג</label>
-      <select id="cfgSel" dir="ltr"></select>
-      <p class="cfgnow">פעיל: <bdi class="en" id="cfgNow"></bdi></p>
+      <label for="cfgSel">גרסת נהיגה</label>
+      <select id="cfgSel"></select>
+      <p class="cfgnow">פעיל: <bdi id="cfgNow"></bdi></p>
       <button class="btn" id="soundTest" type="button">בדיקת צליל</button>
+      <span>מפת המסלול</span>
+      <button class="btn" id="mapBtn" type="button" aria-pressed="true">מוצגת</button>
       <span>משטח</span>
       <p class="surface" id="surface"><i class="sw" id="surfaceSw"></i><span id="surfaceText"></span></p>
     </div>

@@ -25,7 +25,7 @@ from typing import Any
 from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
-from autonomous_rc.mapping import MapLog, TrackMapper, with_map_mode
+from autonomous_rc.mapping import MAP_MODES, MapLog, TrackMapper, with_map_shown
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.types import LaneEstimate, SurfaceInfo, TrackingStatus
 from autonomous_rc.simulation import build_track, list_available_tracks
@@ -40,25 +40,20 @@ SIM_DEADMAN_S = 10.0  # no safety role: only stops a forgotten simulation from b
 RECORD_TAIL_S = 1.5  # keep filming briefly after a stop, to see why the lane was lost
 MAX_STOP_EVENTS = 50
 ACTIVE = ("RUNNING", "WAITING")  # WAITING: a stalled drive that goes on by itself, so the car may move any moment
-# Offered in the UI. True marks a config that is faster in simulation but not proven on the real car.
+# Offered in the UI, newest first. True marks a config that has not been proven on the real car: never the
+# default. Replaced versions stay on disk for looking at old runs, but offering them only invites mistakes.
 CONFIG_CHOICES = {
+    "config.live_v5.yaml": True,  # v3 with later turn-in
+    "config.live_v4.yaml": True,  # v3 with faster straights
     "config.live_v3.yaml": False,
-    "config.live_v2.yaml": False,
-    "config.live_v1.yaml": False,
-    "config.live_v5.yaml": True,  # v3 with later turn-in, not yet driven on the real car: never the default
-    "config.live_v4.yaml": True,  # faster straights, not yet driven on the real car: never the default
-    "config.night.yaml": False,
-    "config.night_fast.yaml": True,
-    "config.tuned.yaml": False,
 }
 DEFAULT_CONFIGS = (  # the first that exists
     "config.live_v3.yaml",
     "config.live_v2.yaml",
     "config.live_v1.yaml",
-    "config.night.yaml",
     "config.tuned.yaml",
 )
-ACTIONS = ("start", "pause", "rearm", "faster", "slower", "lap", "new_race")
+ACTIONS = ("start", "pause", "rearm", "faster", "slower", "lap", "new_race", "map_on", "map_off")
 _KEY = {"rearm": ord("e"), "faster": ord("+"), "slower": ord("-")}
 
 
@@ -456,6 +451,11 @@ class DriveSession:
             if self.options.mode != "real" or state != "RUNNING":
                 return "lap_unavailable"
             self._complete_lap()
+        elif req.action == "map_off":
+            live.set_mapper(None)
+        elif req.action == "map_on":
+            if live.track_map is None:
+                live.set_mapper(TrackMapper(with_map_shown(self._cfg)))
         else:
             live.handle_key(_KEY[req.action])
         return None
@@ -621,6 +621,7 @@ class DriveSession:
         backend = live.backend if live is not None else None
         adv: dict[str, Any] = {
             "config": self._config_name,
+            "map": getattr(live, "track_map", None) is not None,
             "surface": self._surface(),
             "detect_ms": round(self._detect_ms, 1),
             "timing": self._timing(),
@@ -702,7 +703,7 @@ class SessionManager:
         real_backend_factory: Callable[[AppConfig], Any] | None = None,
     ) -> None:
         self._config_path = config_path
-        self._map_mode = map_mode
+        self.map_mode = map_mode  # --map; a browser may ask for another mode
         self.dry_run = dry_run
         self.runs_dir = runs_dir if runs_dir is not None else REPO_ROOT / "runs"
         self._real_backend_factory = real_backend_factory
@@ -773,8 +774,11 @@ class SessionManager:
     def create(self, body: dict[str, Any], client: str) -> DriveSession:
         options = self._parse(body)
         config_path = self._resolve_config(body.get("config"))
+        map_mode = body.get("map", self.map_mode)
+        if map_mode is not None and map_mode not in MAP_MODES:
+            raise SessionError("bad_map", 400)
         try:
-            cfg = with_map_mode(load_config(config_path), self._map_mode)
+            cfg = with_map_shown(load_config(config_path), map_mode)
         except (OSError, ValueError) as exc:
             raise SessionError(f"config: {exc}", 500) from exc
         with self._lock:
