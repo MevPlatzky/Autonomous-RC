@@ -115,5 +115,6 @@ def _speed_profile(
     # Inverse car model: speed lag, rolling friction, and tyre drag that grows with the steering.
     change = (np.roll(speed, -1) - np.roll(speed, 1)) / (step + np.roll(step, 1)) * speed
     demand = speed + car.speed_tau_s * change + car.static_drag_mps + lock * car.steer_drag_mps
-    throttle = np.clip(100.0 * smooth(demand, 1, closed=True) / car.speed_mps, 1.0, cfg.max_throttle)
+    wanted = np.array([car.throttle_for(float(x)) for x in smooth(demand, 1, closed=True)])
+    throttle = np.clip(wanted, 1.0, cfg.max_throttle)
     return speed, throttle

@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 
-from autonomous_rc.config import AppConfig
+import pytest
+
+from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control import PidSpeedController
+from autonomous_rc.control.car_model import CarParams
 from autonomous_rc.perception import LaneEstimate, TrackingStatus
 
 
@@ -248,3 +252,40 @@ def test_turn_throttle_boost_adds_power_only_in_turns(default_config: AppConfig)
     ctrl.reset()
     assert ctrl.compute(_lane(1.0), 0.0).speed > 55.0
     assert ctrl.compute(_lane(0.0, status=TrackingStatus.LOST), 0.04).speed <= cfg.lost_lane_speed
+
+
+def test_seen_road_limits_the_speed_and_unknown_road_does_not(repo_root: Path) -> None:
+    cfg = load_config(repo_root / "config.live_v4.yaml").control
+
+    def cruise(clear_ahead: float) -> float:
+        ctrl = PidSpeedController(cfg)
+        lane = replace(_lane(0.0), clear_ahead=clear_ahead)
+        return [ctrl.compute(lane, i * 0.04).speed for i in range(100)][-1]
+
+    assert cruise(0.0) == cfg.max_speed  # nothing seen to judge by: the normal schedule
+    near, middle, far = cruise(2.0), cruise(4.0), cruise(6.0)
+    assert 0.0 < near < middle < far < cfg.max_speed
+
+
+def test_speed_lead_brakes_harder_when_fast_and_pushes_when_slow(repo_root: Path) -> None:
+    base = load_config(repo_root / "config.live_v4.yaml").control
+    cfg = replace(base, sight_turn_speed_mps=0.0, speed_lead_s=0.4, speed_lead_floor=5.0, max_speed=30.0)
+    plain = PidSpeedController(replace(cfg, speed_lead_s=0.0))
+    lead = PidSpeedController(cfg)
+    turn = replace(_lane(0.0), preview_turn=1.0)
+    assert lead.compute(_lane(0.0), 0.0).speed > plain.compute(_lane(0.0), 0.0).speed  # standing still
+    for i in range(1, 100):
+        lead.compute(_lane(0.0), i * 0.04)
+        plain.compute(_lane(0.0), i * 0.04)
+    slow, normal = lead.compute(turn, 4.0).speed, plain.compute(turn, 4.0).speed
+    assert cfg.speed_lead_floor <= slow < normal
+
+
+def test_car_model_follows_the_measured_curve_both_ways(repo_root: Path) -> None:
+    cfg = load_config(repo_root / "config.live_v4.yaml")
+    params = CarParams.from_control(cfg.control)
+    low, high = cfg.throttle.min_effective_byte, cfg.throttle.max_effective_byte
+    for byte, speed in cfg.throttle.speed_curve:
+        percent = 100.0 * (byte - low) / (high - low)
+        assert params.gross_speed(percent) == pytest.approx(speed)
+        assert params.throttle_for(speed) == pytest.approx(percent)

@@ -40,11 +40,12 @@ SIM_DEADMAN_S = 10.0  # no safety role: only stops a forgotten simulation from b
 RECORD_TAIL_S = 1.5  # keep filming briefly after a stop, to see why the lane was lost
 MAX_STOP_EVENTS = 50
 ACTIVE = ("RUNNING", "WAITING")  # WAITING: a stalled drive that goes on by itself, so the car may move any moment
-# Offered in the UI. True marks a config that is faster in simulation but leaves the lane more often.
+# Offered in the UI. True marks a config that is faster in simulation but not proven on the real car.
 CONFIG_CHOICES = {
     "config.live_v3.yaml": False,
     "config.live_v2.yaml": False,
     "config.live_v1.yaml": False,
+    "config.live_v4.yaml": True,  # faster straights, not yet driven on the real car: never the default
     "config.night.yaml": False,
     "config.night_fast.yaml": True,
     "config.tuned.yaml": False,
@@ -720,6 +721,21 @@ class SessionManager:
         if default not in names:  # started with --config some_other.yaml
             names.insert(0, default)
         return [{"name": n, "experimental": CONFIG_CHOICES.get(n, False)} for n in names]
+
+    def throttle_ranges(self) -> dict[str, dict[str, float]]:
+        """Per config: which throttle bytes 0..100 % means, and the percent a turn at full lock needs."""
+        ranges: dict[str, dict[str, float]] = {}
+        for choice in self.configs():
+            try:
+                cfg = load_config(self._resolve_config(choice["name"]))
+            except (OSError, ValueError):
+                continue  # opening a session with it reports the real error
+            ranges[choice["name"]] = {
+                "min_byte": cfg.throttle.min_effective_byte,
+                "max_byte": cfg.throttle.max_effective_byte,
+                "turn_pct": round(min(100.0, cfg.control.min_speed + cfg.control.turn_throttle_boost), 1),
+            }
+        return ranges
 
     def _resolve_config(self, name: Any) -> Path:
         """Map a browser-supplied name to a file. Only listed names are accepted, never a path."""

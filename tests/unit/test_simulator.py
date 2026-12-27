@@ -301,3 +301,18 @@ def test_measured_car_model_adds_friction_steering_lag_and_trim_error(default_co
     for _ in range(20):
         phys.step(ControlCommand(wheel=100.0, speed=0.0), 0.04)
     assert phys.state.speed_mps == 0.0  # friction never pushes the car backwards
+
+
+def test_throttle_curve_leaves_bytes_up_to_155_as_in_live_v3(repo_root: Path) -> None:
+    v3, v4 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v3", "v4"))
+
+    def cruise(cfg: AppConfig, byte: int) -> float:
+        low, high = cfg.throttle.min_effective_byte, cfg.throttle.max_effective_byte
+        sim = replace(cfg.simulation, latency_frames=0, throttle_response_tau_s=0.0, steer_center_error_pct=0.0)
+        phys = BicycleCarPhysics(sim, cfg.steering, cfg.throttle)
+        return phys.step(ControlCommand(wheel=50.0, speed=100.0 * (byte - low) / (high - low)), 0.04).speed_mps
+
+    for byte in range(139, 156):
+        assert cruise(v4, byte) == pytest.approx(cruise(v3, byte), abs=1e-9)
+    speeds = [cruise(v4, byte) for byte in (155, 165, 175)]
+    assert speeds == pytest.approx([0.36, 0.512, 0.664], abs=0.001)  # not cut off at 1.25 x byte 155

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass
 import math
 from typing import NamedTuple
@@ -10,6 +11,16 @@ from typing import NamedTuple
 from autonomous_rc.config import ControlConfig
 
 _MAX_STEP_S = 0.04
+
+
+def interpolate(points: Sequence[tuple[float, float]], x: float) -> float:
+    """Piecewise linear through (x, y) points sorted by x; constant beyond both ends."""
+    if x <= points[0][0]:
+        return points[0][1]
+    for (x0, y0), (x1, y1) in zip(points, points[1:]):
+        if x <= x1:
+            return y0 + (y1 - y0) * (x - x0) / (x1 - x0)
+    return points[-1][1]
 
 
 @dataclass(frozen=True)
@@ -24,6 +35,19 @@ class CarParams:
     curvature_left: float  # 1/m
     curvature_right: float
     speed_tau_s: float = 0.32
+    speed_curve: tuple[tuple[float, float], ...] = ()  # (throttle percent, m/s); replaces speed_mps
+
+    def gross_speed(self, throttle: float) -> float:
+        """Speed (m/s) this throttle percentage stands for, before friction."""
+        if self.speed_curve:
+            return interpolate(self.speed_curve, throttle)
+        return throttle / 100.0 * self.speed_mps
+
+    def throttle_for(self, gross_speed: float) -> float:
+        """Inverse of gross_speed(): throttle percentage, not limited to 100."""
+        if self.speed_curve:
+            return interpolate([(speed, pct) for pct, speed in self.speed_curve], gross_speed)
+        return 100.0 * gross_speed / self.speed_mps
 
     @classmethod
     def from_control(cls, cfg: ControlConfig) -> CarParams:
@@ -36,6 +60,7 @@ class CarParams:
             curvature_left=cfg.plant_curvature_left,
             curvature_right=cfg.plant_curvature_right,
             speed_tau_s=cfg.plant_speed_tau_s,
+            speed_curve=cfg.plant_speed_curve,
         )
 
 
@@ -104,7 +129,7 @@ class CarModel:
         if throttle <= 0.0:
             return 0.0
         drag = self.params.static_drag_mps + lock * self.params.steer_drag_mps
-        return max(0.0, throttle / 100.0 * self.params.speed_mps - drag)
+        return max(0.0, self.params.gross_speed(throttle) - drag)
 
     def _advance(self, wheel: float, speed: float, duration: float) -> Motion:
         """Integrate the car for `duration` seconds."""

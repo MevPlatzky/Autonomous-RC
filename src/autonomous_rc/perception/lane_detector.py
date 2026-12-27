@@ -857,6 +857,23 @@ class LaneDetector:
             preview = max(preview, abs(heading))
         return bias, _clamp(preview, 0.0, 1.0), heading, turn_in
 
+    def _clear_ahead(
+        self, rails: list[np.ndarray], ys: list[float], xs: list[float], roi_w: int, roi_h: int
+    ) -> float:
+        """Free road ahead in camera heights: up to a border across it, else up to the farthest lane mark."""
+        corridor = 0.4 * (self._lane_half or 1.0)
+        crossing = _FAR_Z
+        seen = 0.0
+        for rail in rails:
+            gx, gz = self._to_ground(rail[:, 0], rail[:, 1], roi_w, roi_h)
+            seen = max(seen, float(np.max(gz)))
+            across = np.abs(gx) < corridor
+            if np.any(across):
+                crossing = min(crossing, float(np.min(gz[across])))
+        if ys:
+            seen = max(seen, float(np.max(self._to_ground(np.array(xs), np.array(ys), roi_w, roi_h)[1])))
+        return min(crossing, seen)
+
     def _crossing_push(self, rails: list[np.ndarray], roi_w: int, roi_h: int, half: float) -> float:
         """[-1, 1] push away from a border that crosses in front of the car (outer wall of a turn).
 
@@ -1328,6 +1345,7 @@ class LaneDetector:
         edge_bias, preview_turn, heading, turn_in = self._edge_and_preview(
             rails, matched_ys, matched_xs, roi_w, roi_h
         )
+        clear_ahead = self._clear_ahead(rails, matched_ys, matched_xs, roi_w, roi_h)
         if from_rail and len(matched_ys) < 2:  # only the aim point is known: use its bearing
             bearing = math.atan2(rail_target_x - 0.5 * roi_w, self._cfg.focal_ratio * roi_w)
             heading = float(np.clip(bearing / (0.25 * math.pi), -1.0, 1.0))
@@ -1434,6 +1452,7 @@ class LaneDetector:
                 edge_bias=edge_bias,
                 preview_turn=preview_turn,
                 preview_heading=self._smoothed_heading,
+                clear_ahead=clear_ahead,
             )
 
         # Gap / dropout / unconfirmed jump handling: COASTING -> LOST
@@ -1460,6 +1479,7 @@ class LaneDetector:
                 edge_bias=edge_bias,
                 preview_turn=preview_turn,
                 preview_heading=self._smoothed_heading,
+                clear_ahead=clear_ahead,
             )
 
         # Prolonged loss: decay smoothly to neutral

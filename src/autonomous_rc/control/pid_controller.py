@@ -85,6 +85,26 @@ class PidSpeedController:
         self._car.catch_up(now)
         return self._car.pending(now)[0].yaw
 
+    def _planned_throttle(self, throttle: float, lock: float, lane: LaneEstimate, now: float) -> float:
+        """Throttle that reaches the scheduled speed in time, and no faster than the seen road allows.
+
+        `throttle` is what the normal schedule asks for. The car follows the throttle with a long lag, so
+        waiting for it brakes too late after a fast straight and leaves the car slow after a turn.
+        """
+        cfg, car = self._cfg, self._car.params
+        wanted = self._car.steady_speed(throttle, lock)
+        pending, _, speed = self._car.pending(now)  # as the car will be when this command takes effect
+        if cfg.sight_turn_speed_mps > 0.0 and lane.clear_ahead > 0.0:
+            free = lane.clear_ahead * cfg.sight_camera_height_m - pending.distance - cfg.sight_margin_m
+            # With a first-order lag the car needs lag * (speed difference) metres to slow down.
+            wanted = min(wanted, cfg.sight_turn_speed_mps + max(0.0, free) / max(car.speed_tau_s, 0.05))
+        net = wanted
+        if cfg.speed_lead_s > 0.0:
+            net = speed + (wanted - speed) * max(1.0, car.speed_tau_s / cfg.speed_lead_s)
+        drag = car.static_drag_mps + lock * car.steer_drag_mps
+        floor = min(throttle, cfg.speed_lead_floor)
+        return max(floor, min(100.0, car.throttle_for(max(0.0, net + drag))))
+
     @property
     def state(self) -> SteeringControllerState:
         return self._state
@@ -231,6 +251,8 @@ class PidSpeedController:
 
         if speed > 0.0 and not lost:
             speed += cfg.turn_throttle_boost * steer_norm
+            if cfg.speed_lead_s > 0.0 or cfg.sight_turn_speed_mps > 0.0:
+                speed = self._planned_throttle(speed, steer_norm, lane, ts)
         if hint is not None and trust > 0.0:
             # Never below the throttle that still turns the car at this steering lock.
             floor = min(speed, cfg.min_speed + cfg.turn_throttle_boost * steer_norm)

@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from autonomous_rc.config import load_config
+from autonomous_rc.config import AppConfig, load_config
 
 
 def _read_raw_yaml(repo_root: Path) -> dict:
@@ -294,3 +294,50 @@ def test_old_files_get_the_stall_rules_and_single_thread_decoding(repo_root: Pat
     cfg = load_config(repo_root / name)
     assert (cfg.safety.stall_hold_s, cfg.safety.stall_fault_s, cfg.safety.stream_reopen_s) == (0.3, 3.5, 1.2)
     assert cfg.car.rtsp_decoder_threads == 1
+
+
+def _byte(cfg: AppConfig, percent: float) -> float:
+    low, high = cfg.throttle.min_effective_byte, cfg.throttle.max_effective_byte
+    return low + percent / 100.0 * (high - low)
+
+
+def test_live_v4_keeps_the_turn_throttle_bytes_and_the_car_of_v3(repo_root: Path) -> None:
+    v3, v4 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v3", "v4"))
+    assert (v3.throttle.max_effective_byte, v4.throttle.max_effective_byte) == (155, 175)
+    for key in ("min_speed", "lost_lane_speed", "lost_hold_speed"):
+        assert _byte(v4, getattr(v4.control, key)) == pytest.approx(_byte(v3, getattr(v3.control, key)), abs=0.05)
+    full_lock = [_byte(c, c.control.min_speed + c.control.turn_throttle_boost) for c in (v3, v4)]
+    assert full_lock[1] == pytest.approx(full_lock[0], abs=0.05)
+    assert _byte(v4, v4.mapping.max_throttle) == pytest.approx(_byte(v3, v3.mapping.max_throttle), abs=0.05)
+    assert _byte(v4, v4.smoke_test.default_forward_speed) == pytest.approx(
+        _byte(v3, v3.smoke_test.default_forward_speed), abs=0.05
+    )
+    # A share of the turn demand, not a throttle percentage: it must not be converted.
+    assert v4.control.speed_deadband == v3.control.speed_deadband
+    assert (v4.simulation, v4.steering, v4.safety, v4.perception) == (
+        v3.simulation, v3.steering, v3.safety, v3.perception,
+    )
+    assert v4.simulation.steer_center_error_pct == -3.2 and v4.mapping.enabled is False
+    assert v3.control.plant_speed_curve == () and v3.throttle.speed_curve == ()  # v3 drives as before
+
+
+@pytest.mark.parametrize(
+    "curve",
+    ["[[138, 0.0], [155, 0.4]]", "[[140, 0.0], [175, 0.7]]", "[[138, 0.0], [150, 0.5], [175, 0.4]]", "[1, 2]", "7"],
+)
+def test_bad_speed_curve_is_rejected(repo_root: Path, tmp_path: Path, curve: str) -> None:
+    raw = yaml.safe_load((repo_root / "config.live_v4.yaml").read_text(encoding="utf-8"))
+    raw["throttle"]["speed_curve"] = yaml.safe_load(curve)
+    bad = tmp_path / "bad.yaml"
+    bad.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="speed_curve"):
+        load_config(bad)
+
+
+def test_speed_planning_needs_the_car_model(repo_root: Path, tmp_path: Path) -> None:
+    raw = yaml.safe_load((repo_root / "config.live_v4.yaml").read_text(encoding="utf-8"))
+    raw["control"]["delay_comp"] = 0.0
+    bad = tmp_path / "bad.yaml"
+    bad.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    with pytest.raises(ValueError, match="delay_comp"):
+        load_config(bad)

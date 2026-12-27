@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -53,6 +53,10 @@ class ThrottleConfig:
     max_effective_byte: int
     reverse_test_offset: int
     invert: bool
+    # Measured (byte, m/s) points: the speed a throttle byte stands for on a straight, before friction.
+    # Shared by the simulator and the car model in the controller. Empty = one straight line through
+    # simulation.max_speed_mps / control.plant_speed_mps, as in the configs up to live_v3.
+    speed_curve: tuple[tuple[float, float], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -189,6 +193,16 @@ class ControlConfig:
     plant_curvature_left: float = 5.6  # 1/m at full lock
     plant_curvature_right: float = 11.3
     turn_throttle_boost: float = 0.0  # extra throttle percent at full lock, against tyre drag
+    # (throttle percent, m/s) points derived from throttle.speed_curve by load_config; replaces plant_speed_mps.
+    plant_speed_curve: tuple[tuple[float, float], ...] = ()
+    # Speed limit from the free road the camera sees: the car must still be able to slow down to
+    # sight_turn_speed_mps where the road ends in a turn. 0 = off.
+    sight_turn_speed_mps: float = 0.0
+    sight_margin_m: float = 0.0  # of the seen distance, this much is kept in reserve
+    sight_camera_height_m: float = 0.052  # turns the detector's camera heights into metres
+    # Throttle for the speed wanted this much later, given the modelled speed now. 0 = off.
+    speed_lead_s: float = 0.0
+    speed_lead_floor: float = 0.0  # lowest throttle percent it may ask for while slowing down
 
 
 @dataclass(frozen=True)
@@ -539,7 +553,35 @@ def _parse_throttle(raw: dict[str, Any]) -> ThrottleConfig:
         max_effective_byte=max_eff,
         reverse_test_offset=rev_off,
         invert=invert,
+        speed_curve=_parse_speed_curve(sec, min_eff, max_eff),
     )
+
+
+def _parse_speed_curve(sec: dict[str, Any], min_byte: int, max_byte: int) -> tuple[tuple[float, float], ...]:
+    raw = sec.get("speed_curve")
+    if raw is None:
+        return ()
+    try:
+        curve = tuple((float(byte), float(speed)) for byte, speed in raw)
+    except (TypeError, ValueError):
+        raise ValueError("'throttle.speed_curve' must be a list of [byte, m/s] pairs") from None
+    rising = all(a[0] < b[0] and a[1] < b[1] for a, b in zip(curve, curve[1:]))
+    if len(curve) < 2 or not rising or curve[0] != (float(min_byte), 0.0) or curve[-1][0] < max_byte:
+        raise ValueError(
+            "'throttle.speed_curve' must rise from [min_effective_byte, 0] and reach max_effective_byte"
+        )
+    return curve
+
+
+def _with_speed_curve(control: ControlConfig, throttle: ThrottleConfig) -> ControlConfig:
+    """Express the measured byte curve in the throttle percent that the controller works with."""
+    span = throttle.max_effective_byte - throttle.min_effective_byte
+    if not throttle.speed_curve or span <= 0:
+        return control
+    points = tuple(
+        (100.0 * (byte - throttle.min_effective_byte) / span, speed) for byte, speed in throttle.speed_curve
+    )
+    return replace(control, plant_speed_curve=points)
 
 
 def _parse_safety(raw: dict[str, Any]) -> SafetyConfig:
@@ -958,11 +1000,18 @@ def _parse_control(raw: dict[str, Any]) -> ControlConfig:
         ("plant_curvature_left", 0.0, 40.0),
         ("plant_curvature_right", 0.0, 40.0),
         ("turn_throttle_boost", 0.0, 60.0),
+        ("sight_turn_speed_mps", 0.0, 3.0),
+        ("sight_margin_m", 0.0, 1.0),
+        ("sight_camera_height_m", 0.01, 0.5),
+        ("speed_lead_s", 0.0, 2.0),
+        ("speed_lead_floor", 0.0, 100.0),
     ):
         value = _optional_float(sec, key, "control", getattr(ControlConfig, key))
         if not (low <= value <= high):
             raise ValueError(f"'control.{key}' must be in range [{low:g}, {high:g}]")
         plant[key] = value
+    if plant["delay_comp"] <= 0.0 and max(plant["sight_turn_speed_mps"], plant["speed_lead_s"]) > 0.0:
+        raise ValueError("'control.sight_turn_speed_mps' and 'speed_lead_s' need the car model: set delay_comp > 0")
 
     return ControlConfig(
         kp=kp,
@@ -1265,17 +1314,18 @@ def load_config(path: str | Path = "config.yaml") -> AppConfig:
     if not isinstance(raw, dict):
         raise ValueError(f"Configuration root in '{cfg_path}' must be a YAML mapping")
 
+    throttle = _parse_throttle(raw)
     return AppConfig(
         car=_parse_car(raw),
         protocol=_parse_protocol(raw),
         steering=_parse_steering(raw),
-        throttle=_parse_throttle(raw),
+        throttle=throttle,
         safety=_parse_safety(raw),
         battery=_parse_battery(raw),
         smoke_test=_parse_smoke_test(raw),
         video_file=_parse_video_file(raw),
         perception=_parse_perception(raw),
-        control=_parse_control(raw),
+        control=_with_speed_curve(_parse_control(raw), throttle),
         overlay=_parse_overlay(raw),
         recorder=_parse_recorder(raw),
         simulation=_parse_simulation(raw),

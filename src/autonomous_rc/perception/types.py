@@ -36,6 +36,7 @@ class LaneEstimate:
     preview_turn: float = 0.0  # [0, 1] sharpness/proximity of the upcoming turn (speed only)
     preview_point: tuple[int, int] | None = None
     preview_heading: float = 0.0  # [-1, 1] signed heading of the lane ahead (+/-1 = 45 deg, > 0 right)
+    clear_ahead: float = 0.0  # free road seen straight ahead, in camera heights; 0 = unknown
 
 
 @dataclass(frozen=True)

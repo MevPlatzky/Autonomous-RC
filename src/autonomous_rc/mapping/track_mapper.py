@@ -156,6 +156,7 @@ class TrackMapper:
         return replace(
             params,
             speed_mps=cfg.speed_mps,
+            speed_curve=(),
             static_drag_mps=0.0,
             steer_drag_mps=0.0,
             curvature_left=math.tan(math.radians(cfg.left_max_steer_deg)) / cfg.wheelbase_m,

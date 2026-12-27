@@ -18,12 +18,13 @@ _SRC_DIR = _REPO_ROOT / "src"
 if str(_SRC_DIR) not in sys.path:
     sys.path.insert(0, str(_SRC_DIR))
 
-from autonomous_rc.config import AppConfig, load_config
-from autonomous_rc.control.pid_controller import PidSpeedController
-from autonomous_rc.core.types import FramePacket
+from autonomous_rc.config import AppConfig, ControlConfig, load_config
+from autonomous_rc.control.pid_controller import PidSpeedController, SteeringHint
+from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.mapping import MAP_MODES, TrackMapper, with_map_mode
 from autonomous_rc.perception.lane_detector import AUTO_PROFILE, LaneDetector
 from autonomous_rc.perception.overlay import OverlayRenderer
+from autonomous_rc.perception.types import LaneEstimate
 from autonomous_rc.pipeline import AutonomousPipeline, StepResult
 from autonomous_rc.recording.race_recorder import RaceRecorder
 from autonomous_rc.simulation import (
@@ -79,6 +80,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=0, help="Deterministic RNG seed.")
     parser.add_argument("--randomize", action="store_true", help="Enable light domain randomization.")
     parser.add_argument("--latency-frames", type=int, default=None, help="Override command latency_frames.")
+    parser.add_argument(
+        "--speed-cap", type=float, default=100.0, help="Upper limit of the throttle percent, as the web slider (default 100)."
+    )
     parser.add_argument("--frame-drop-prob", type=float, default=None, help="Override frame_drop_prob.")
     parser.add_argument(
         "--map", choices=MAP_MODES, default=None, help="Track map: off, show (learn and draw only), assist (default: config)."
@@ -170,6 +174,20 @@ def _handle_list_tracks(manifest_path: Path, direction: str, *, save_previews: b
     return 0
 
 
+class CappedController(PidSpeedController):
+    """The controller behind the speed cap of the live session: a plain upper limit."""
+
+    def __init__(self, control_cfg: ControlConfig, speed_cap: float) -> None:
+        super().__init__(control_cfg)
+        self._speed_cap = speed_cap
+
+    def compute(self, lane: LaneEstimate, timestamp: float, hint: SteeringHint | None = None) -> ControlCommand:
+        command = super().compute(lane, timestamp, hint)
+        command = replace(command, speed=min(command.speed, self._speed_cap))
+        self.note_sent(command)
+        return command
+
+
 def run_episode(
     cfg: AppConfig,
     track_name: str,
@@ -184,6 +202,7 @@ def run_episode(
     show: bool = False,
     realtime: bool = False,
     record: bool = False,
+    speed_cap: float = 100.0,
 ) -> EpisodeReport:
     """Execute one closed-loop episode using the unmodified Phase 2 AutonomousPipeline."""
     mpath = manifest_path or Path(cfg.simulation.tracks_manifest)
@@ -197,7 +216,7 @@ def run_episode(
         save_previews=save_previews,
     )
     detector = LaneDetector(cfg.perception, profile_name=profile_name)
-    controller = PidSpeedController(cfg.control)
+    controller = CappedController(cfg.control, speed_cap)
     renderer = OverlayRenderer(cfg.overlay)
     # In the simulator time stands still while the map is computed, so results stay repeatable.
     mapper = TrackMapper(cfg, synchronous=True) if cfg.mapping.enabled else None
@@ -308,6 +327,8 @@ def _apply_overrides(cfg: AppConfig, args: argparse.Namespace) -> AppConfig:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if not 0.0 <= args.speed_cap <= 100.0:
+        parser.error("--speed-cap must be in range 0..100")
 
     try:
         cfg = _apply_overrides(load_config(args.config), args)
@@ -346,6 +367,7 @@ def main(argv: list[str] | None = None) -> int:
             show=args.show,
             realtime=args.realtime,
             record=args.record,
+            speed_cap=args.speed_cap,
         )
         reports.append(report)
 

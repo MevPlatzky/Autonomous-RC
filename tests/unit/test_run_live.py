@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 
 from autonomous_rc.backends.physical import PhysicalCarBackend
-from autonomous_rc.config import AppConfig
+from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.hardware.protocol import UdpCommandClient
@@ -395,3 +395,29 @@ def test_track_map_follows_the_drive_and_cannot_stop_it(live: Any, default_confi
     speeds = [c.speed for c in _feed(session, GOOD, 30, 5)]
     assert all(s > 0.0 for s in speeds)
     assert session.state == live.LiveState.RUNNING and session.track_map is None
+
+
+def test_speed_cap_cuts_straights_and_leaves_turn_throttle_alone(live: Any, repo_root: Path) -> None:
+    """45 / 73 / 100 % of config.live_v4.yaml are bytes 155 / 165 / 175; a turn needs only 29 %."""
+    cfg = load_config(repo_root / "config.live_v4.yaml")
+    client = UdpCommandClient(cfg, transport=MockUdpTransport())
+
+    class FixedController(PidSpeedController):
+        wanted = ControlCommand(wheel=50.0, speed=100.0)
+
+        def compute(self, *_args: Any, **_kwargs: Any) -> ControlCommand:
+            return self.wanted
+
+    backend, controller = FakeBackend([]), FixedController(cfg.control)
+    session = live.LiveSession(lambda: backend, LaneDetector(cfg.perception), controller, speed_cap=100.0)
+    session.state = live.LiveState.RUNNING
+
+    def sent(command: ControlCommand, cap: float) -> int:
+        controller.wanted, session.speed_cap = command, cap
+        session.process(FramePacket(timestamp=0.0, frame_idx=0, image=GOOD))
+        return client.map_throttle(backend.commands[-1].speed)
+
+    straight = ControlCommand(wheel=50.0, speed=cfg.control.max_speed)
+    turn = ControlCommand(wheel=100.0, speed=cfg.control.min_speed + cfg.control.turn_throttle_boost)
+    assert [sent(straight, cap) for cap in (45.0, 73.0, 100.0)] == [155, 165, 175]
+    assert [sent(turn, cap) for cap in (45.0, 73.0, 100.0)] == [149, 149, 149]

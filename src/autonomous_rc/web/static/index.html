@@ -43,7 +43,7 @@
       </fieldset>
       <fieldset class="cap">
         <legend>מהירות מרבית בהתחלה</legend>
-        <div class="caprow"><input type="range" id="cap" dir="ltr" min="10" max="100" step="5" value="100" aria-label="מהירות מרבית"><output id="capOut" class="num">100%</output></div>
+        <div class="caprow"><input type="range" id="cap" dir="ltr" min="10" max="100" step="1" value="100" aria-label="מהירות מרבית"><output id="capOut" class="num">100%</output></div>
         <p class="hint" id="capHint"></p>
       </fieldset>
       <label class="check"><input type="checkbox" id="autoStop" checked><span>לעצור לבד אחרי 60 שניות</span></label>
@@ -89,7 +89,7 @@
     <div class="leds" id="leds" aria-hidden="true"></div>
     <div class="capctl">
       <button class="btn" id="slower" type="button" aria-label="להוריד מהירות מרבית">&minus;</button>
-      <div class="capnow"><small>מרבית</small><b class="num" id="capNow">0%</b></div>
+      <div class="capnow"><small id="capByte">מרבית</small><b class="num" id="capNow">0%</b></div>
       <button class="btn" id="faster" type="button" aria-label="להעלות מהירות מרבית">+</button>
     </div>
   </section>

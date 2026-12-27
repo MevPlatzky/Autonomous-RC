@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import math
 
 from autonomous_rc.config import SimulationConfig, SteeringConfig, ThrottleConfig
+from autonomous_rc.control.car_model import interpolate
 from autonomous_rc.core.types import ControlCommand
 
 
@@ -71,7 +72,8 @@ class BicycleCarPhysics:
     def _map_speed_mps(self, speed_pct: float) -> float:
         """Mirror protocol.py throttle byte mapping calibrated to empirical floor speed.
 
-        Linear from min_effective_byte (deadzone) to ref_throttle_byte (max_speed_mps).
+        Along throttle.speed_curve if there is one, otherwise linear from min_effective_byte (deadzone)
+        to ref_throttle_byte (max_speed_mps).
         """
         clamped = max(0.0, min(100.0, float(speed_pct)))
         if clamped <= 0.0:
@@ -82,6 +84,8 @@ class BicycleCarPhysics:
         raw_byte = int(round(cfg.stop_byte + min_off + (clamped / 100.0) * (max_off - min_off)))
         if raw_byte <= cfg.min_effective_byte:
             return 0.0
+        if cfg.speed_curve:
+            return interpolate(cfg.speed_curve, raw_byte)
         ref_span = max(1, self._sim.ref_throttle_byte - cfg.min_effective_byte)
         frac = (raw_byte - cfg.min_effective_byte) / float(ref_span)
         v = frac * self._sim.max_speed_mps

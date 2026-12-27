@@ -108,8 +108,10 @@ function syncSetup(modeChanged) {
   $("trackSet").hidden = $("dirSet").hidden = real;
   $("resumeRow").hidden = $("realWarn").hidden = !real;
   if (modeChanged) $("cap").value = real && info ? realCap(chosenConfig()) : real ? 35 : 100;
-  $("capOut").textContent = `${$("cap").value}%`;
-  $("capHint").textContent = real ? (+$("cap").value < 60 ? "מתחת ל-60% הרכב עלול להיתקע בפניות." : "אפשר להעלות ולהוריד גם בזמן הנסיעה.") : "אפשר להעלות ולהוריד גם בזמן הנסיעה.";
+  const cap = +$("cap").value, config = info ? chosenConfig() : "", least = turnNeeds(config), byte = throttleByte(config, cap);
+  $("capOut").textContent = `${cap}%`;
+  $("capOut").title = byte ? `byte ${byte}` : "";
+  $("capHint").textContent = (byte ? `עד byte ${byte}. ` : "") + (real ? (cap < least ? `מתחת ל-${least}% הרכב עלול להיתקע בפניות.` : "אפשר להעלות ולהוריד גם בזמן הנסיעה.") : "אפשר להעלות ולהוריד גם בזמן הנסיעה.");
 }
 form.addEventListener("change", e => syncSetup(e.target.name === "mode"));
 $("cap").addEventListener("input", () => syncSetup(false));
@@ -117,7 +119,22 @@ $("cap").addEventListener("input", () => syncSetup(false));
 // The choice lasts as long as this browser tab. Without one, the server default is used.
 // The live config is slow by itself and needs extra throttle in turns, which a low cap would cut off.
 // The older configs drive the straights at full throttle, so on a real car they start capped.
-const realCap = config => config.startsWith("config.live") ? 100 : 35;
+// A config that reaches beyond byte 155, the fastest tried on a track with the real car, starts capped at 155.
+const PROVEN_BYTE = 155;
+const range = config => info?.throttle?.[config];
+const realCap = config => {
+  if (!config.startsWith("config.live")) return 35;
+  const r = range(config);
+  return r && r.max_byte > PROVEN_BYTE ? Math.floor(100 * (PROVEN_BYTE - r.min_byte) / (r.max_byte - r.min_byte)) : 100;
+};
+// The cap cuts the throttle off, it does not scale it: a cap above what turns need leaves them as they are.
+const turnNeeds = config => config.startsWith("config.live") && range(config) ? Math.ceil(range(config).turn_pct) : 60;
+const throttleByte = (config, pct) => {
+  const r = range(config);
+  if (!r) return 0;
+  const byte = r.min_byte + pct / 100 * (r.max_byte - r.min_byte);
+  return byte % 1 === 0.5 ? 2 * Math.round(byte / 2) : Math.round(byte);  // halves as Python's round() in protocol.py
+};
 function chosenConfig() {
   const saved = store.get("rc-config");
   return info.configs.some(c => c.name === saved) ? saved : info.config;
@@ -264,6 +281,7 @@ function render(s) {
   const on = Math.round(s.speed / 100 * LEDS), cap = Math.round(s.cap / 100 * LEDS) - 1;
   [...$("leds").children].forEach((n, i) => { n.className = (i < on ? "on" : "") + (i === cap ? " cap" : ""); });
   text("capNow", `${Math.round(s.cap)}%`);
+  text("capByte", range(s.adv.config) ? `מרבית, byte ${throttleByte(s.adv.config, s.cap)}` : "מרבית");
 
   const steer = Math.round(s.steer), angle = s.steer * 0.3;
   $("wl").setAttribute("transform", `translate(-26.5 -21) rotate(${angle})`);

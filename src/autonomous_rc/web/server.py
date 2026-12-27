@@ -194,6 +194,7 @@ class Handler(BaseHTTPRequestHandler):
             "tracks": manager.tracks(),
             "config": manager.config_path.name,
             "configs": manager.configs(),
+            "throttle": manager.throttle_ranges(),
             "dry_run": manager.dry_run,
             "hero": self.server.hero() is not None,
             "urls": [f"http://{a}:{port}" for a in lan_addresses()],

@@ -281,8 +281,9 @@ def test_config_is_chosen_per_session_from_a_fixed_list(serve: Callable[..., Api
     for name in live:
         del listed[name]
     assert listed == {
-        "config.night.yaml": False, "config.night_fast.yaml": True, "config.tuned.yaml": False,
+        "config.live_v4.yaml": True, "config.night.yaml": False, "config.night_fast.yaml": True, "config.tuned.yaml": False,
     }
+    assert info["throttle"]["config.live_v4.yaml"] == {"min_byte": 138, "max_byte": 175, "turn_pct": 28.9}
     for bad in ("../config.night.yaml", "C:/x.yaml", "config.yaml", 7, ["config.night.yaml"]):
         assert api.post("/api/session", {**REAL, "config": bad}) == (400, {"ok": False, "error": "bad_config"})
     assert api.post("/api/session", {**REAL, "config": "config.night.yaml"})[0] == 201
