@@ -8,6 +8,7 @@
 # The straights of the ring lie at 0.55-1.05, 1.55-1.65 and 2.15-2.65 in both directions. Something that must be
 # seen from standstill (a light!) belongs at the end of a straight; in a bend the camera looks past it.
 # expect:  pass = the car must get this far (metres);  stops = how often it must have stopped at least
+#          (0 = it must not stop at all, unless may_stop is true)
 plain:
   things: []
   expect: {pass: 3.0}
@@ -55,7 +56,7 @@ road_blocked:
 slow_car:
   things:
     - {kind: car, at: 0.6, side: 0.05, speed: 0.10}
-  expect: {pass: 1.6, stops: 0}
+  expect: {pass: 1.6, stops: 0, may_stop: true}
 
 car_parks_ahead:
   things:

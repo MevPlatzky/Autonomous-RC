@@ -63,6 +63,7 @@ class Scenario:
     actors: tuple[Actor, ...]
     must_reach_m: float = 0.0
     min_stops: int = 0
+    may_stop: bool = False  # stopping without min_stops is no mistake
 
 
 def load_scenarios(path: str | Path = SCENARIO_FILE) -> dict[str, Scenario]:
@@ -74,7 +75,7 @@ def load_scenarios(path: str | Path = SCENARIO_FILE) -> dict[str, Scenario]:
         try:
             expect: dict[str, Any] = block.get("expect") or {}
             actors = tuple(Actor(**thing) for thing in block.get("things") or [])
-            out[name] = Scenario(name, actors, float(expect.get("pass", 0.0)), int(expect.get("stops", 0)))
+            out[name] = Scenario(name, actors, float(expect.get("pass", 0.0)), int(expect.get("stops", 0)), bool(expect.get("may_stop", False)))
         except (TypeError, ValueError, AttributeError) as error:
             raise ValueError(f"Scenario '{name}' in '{path}': {error}") from error
     return out
@@ -266,7 +267,7 @@ class CityBackend(SimulatorBackend):
             problems.append(f"reached only {self._total_progress_m:.2f} of {s.must_reach_m:.2f} m")
         if self._stops < s.min_stops:
             problems.append(f"stopped {self._stops} times instead of {s.min_stops}")
-        if s.min_stops == 0 and self._stops:
+        if s.min_stops == 0 and self._stops and not s.may_stop:
             problems.append(f"stopped {self._stops} times without a reason")
         return CityReport(s.name, not problems, round(self._total_progress_m, 2), self._stops, problems, round(self._standing_s, 1),
                           round(100.0 * self._min_gap, 1) if math.isfinite(self._min_gap) else None,

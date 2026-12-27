@@ -27,7 +27,7 @@ _KEPT_HITS = 5  # seen this often, a thing that cannot move is believed until it
 _MAX_PLACE_FIX_M = 0.04
 _TOO_CLOSE = "too close to drive around"
 _BACK_UP_TRIES = 3
-_STANDING_MPS, _LEAVING_MPS = 0.05, 0.09  # a car slower than the first is standing, faster than the second drives again
+_ADVANCE_M = 0.05  # a car that did not get this much farther within parked_after_s is parked
 
 
 def _same_distance(distance: float) -> float:
@@ -48,7 +48,7 @@ class _Thing:
     hits: int = 1
     done: bool = False  # a stop sign that was obeyed
     speed_mps: float = 0.0  # along the road, only for cars
-    standing_since: float | None = None
+    reached: tuple[float, float] | None = None  # of a car: (time, way along the road) when it last got farther
 
 
 class CityDriver:
@@ -77,6 +77,8 @@ class CityDriver:
         self._room_wanted = 0.0  # way to drive backwards
         self._backing_from: float | None = None  # way driven when it began to back up
         self._swerving = False  # there was enough room when it began to drive around the obstacle ahead
+        self._askew = 0.0  # direction of the middle line seen from the car, > 0 to the right
+        self._stuck = False  # too close to drive around; ends with enough room
         self._backed = 0  # times it backed up before the same obstacle
         self._stopped_since: float | None = None
         self._holding = False
@@ -115,11 +117,7 @@ class CityDriver:
             gap = max(now - thing.last_seen, 1e-3)
             if thing.meaning is Meaning.CAR:
                 # The innovation of an alpha-beta filter: distance that the assumed speed did not explain.
-                thing.speed_mps = max(0.0, thing.speed_mps + 0.05 * (distance - thing.distance_m) / gap)
-                if thing.speed_mps > (_LEAVING_MPS if thing.standing_since is not None else _STANDING_MPS):
-                    thing.standing_since = None
-                elif thing.standing_since is None:
-                    thing.standing_since = now
+                thing.speed_mps = max(0.0, thing.speed_mps + 0.03 * (distance - thing.distance_m) / gap)
             share = 0.4
             thing.distance_m += share * (distance - thing.distance_m)
             thing.offset_m += share * (s.offset_m - thing.offset_m)
@@ -127,6 +125,12 @@ class CityDriver:
             thing.width_m = max(s.width_m, 0.9 * thing.width_m)
             thing.last_seen = now
             thing.hits += 1
+            if thing.meaning is Meaning.CAR:
+                way = self._driven + thing.distance_m
+                if thing.reached is None or way > thing.reached[1] + _ADVANCE_M:
+                    thing.reached = now, way
+                elif self._parked(thing, now):
+                    thing.speed_mps = 0.0
         kept: list[_Thing] = []
         for t in sorted(self._things, key=lambda t: -t.hits):  # two memories of one thing end as one
             twin = any(k.meaning is t.meaning and abs(k.offset_m - t.offset_m) < _MATCH_OFFSET_M
@@ -174,6 +178,8 @@ class CityDriver:
         caps += self._speed_rules(sure, blocked, now)
         step = self._cfg.offset_step * max(abs(moved), 0.001)
         self._offset += max(-step, min(step, wanted - self._offset))
+        if self._stuck:  # it stands or backs up: be ready to steer out at once
+            self._offset = wanted
         caps.append((self._cfg.top_mps, "free road"))
         cap, reason = min(caps, key=lambda c: c[0])
         if self._back_up(cap, reason):
@@ -204,7 +210,7 @@ class CityDriver:
             and (t.meaning is Meaning.OBSTACLE or t.meaning is Meaning.CAR and self._parked(t))
         ]
         if not solid:
-            self._swerving = False
+            self._swerving = self._stuck = False
             return base, None, []
 
         def clear(place: float) -> bool:
@@ -224,21 +230,20 @@ class CityDriver:
         # Prefer the smallest detour, but do not change sides halfway.
         best = min(places, key=lambda p: abs(p - base) + 0.5 * abs(p - self._offset))
         place = self._place if self._place is not None else self._offset
-        if nearest.distance_m > 0.0 and abs(place - nearest.offset_m) < self._side_room(nearest):
-            needed = self._swerve_m(best - place)
-            if nearest.distance_m < (0.75 if self._swerving else 1.0) * needed:
-                self._swerving = False
+        in_the_way = abs(place - nearest.offset_m) < self._side_room(nearest)
+        # Once stuck, only real room frees the car: the measured place on the road is too noisy to squeeze past.
+        if nearest.distance_m > 0.0 and (in_the_way or self._stuck):
+            needed = self._swerve_m(best - (nearest.offset_m if self._stuck else place))
+            if nearest.distance_m < (0.6 if self._swerving else 1.0) * needed:
+                self._swerving, self._stuck = False, True
                 self._room_wanted = needed + 0.04 - nearest.distance_m
                 return best, None, [(0.0, _TOO_CLOSE)]
-        self._swerving = True
+        self._swerving, self._stuck = True, False
         return best, None, [(cfg.careful_mps, "driving around an obstacle")]
 
     def _swerve_m(self, sideways: float) -> float:
-        """Way ahead of the camera that two opposite arcs at 90 % lock need for a step to the side."""
-        car = self._car.params
-        radius = 1.0 / (0.9 * min(car.curvature_left, car.curvature_right))
-        # Only the part up to the edge of the obstacle has to be finished when the bumper reaches it.
-        return 0.03 + 1.6 * math.sqrt(radius * abs(sideways))
+        """Way the lane keeper needs to move the car this far sideways, measured in the simulator."""
+        return 0.05 + 4.0 * abs(sideways)
 
     def _back_up(self, cap: float, reason: str) -> bool:
         """Whether to drive backwards now: only from standstill, only to get room for driving around something."""
@@ -261,8 +266,8 @@ class CityDriver:
     def _side_room(self, thing: _Thing) -> float:
         return 0.5 * thing.width_m + 0.5 * self._cfg.car_width_m + self._cfg.side_margin_m
 
-    def _parked(self, car: _Thing) -> bool:
-        return car.standing_since is not None and self._now - car.standing_since > self._cfg.parked_after_s
+    def _parked(self, car: _Thing, now: float | None = None) -> bool:
+        return car.reached is not None and (self._now if now is None else now) - car.reached[0] > self._cfg.parked_after_s
 
     def _speed_rules(self, things: list[_Thing], blocked: _Thing | None, now: float) -> list[tuple[float, str]]:
         cfg = self._cfg
@@ -319,6 +324,9 @@ class CityDriver:
         """Slowly correct the target until the measured place on the road is the asked one."""
         if lane.status is not TrackingStatus.TRACKING or not lane.centerline_points:
             return
+        floor = np.array([self._floor_point(p, size) for p in lane.centerline_points])
+        if np.ptp(floor[:, 0]) > 0.03:
+            self._askew = float(np.polyfit(floor[:, 0], floor[:, 1], 1)[0])
         ahead, right = self._floor_point(max(lane.centerline_points, key=lambda p: p[1]), size)
         steer = self._car.steer
         bend = steer * (self._car.params.curvature_right if steer > 0.0 else self._car.params.curvature_left)
@@ -350,7 +358,8 @@ class CityDriver:
             return replace(command, speed=0.0)
         car = self._car.params
         if self.decision.reverse:
-            return ControlCommand(wheel=50.0, speed=self._cfg.back_up_speed, reverse=True)
+            # Straighten up on the way: backwards, the wheel to the left turns the nose to the right.
+            return ControlCommand(wheel=50.0 - max(-40.0, min(40.0, 80.0 * self._askew)), speed=self._cfg.back_up_speed, reverse=True)
         drag = car.static_drag_mps + abs(command.wheel - 50.0) / 50.0 * car.steer_drag_mps
         return replace(command, speed=min(command.speed, max(0.0, car.throttle_for(cap + drag))))
 

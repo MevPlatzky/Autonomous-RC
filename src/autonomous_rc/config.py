@@ -383,14 +383,14 @@ class BehaviorConfig:
     sight_m: float = 0.80  # sightings farther away are ignored
     blind_m: float = 0.12  # closer things may be out of the picture and are remembered instead
     gap_m: float = 0.10  # rest this far before an obstacle or a car
-    car_gap_m: float = 0.20  # behind a car: far enough to pull out if it stays there
+    car_gap_m: float = 0.34  # behind a car: far enough to pull out if it stays there
     person_gap_m: float = 0.12
     sign_gap_m: float = 0.08
     light_gap_m: float = 0.18  # the light stands this far behind its stop line, so that a waiting car sees it
     side_margin_m: float = 0.015  # least free space beside an obstacle while passing it
     extra_side_m: float = 0.015  # and this much more where the road is wide enough
     border_margin_m: float = 0.005
-    back_up_m: float = 0.20  # longest way driven backwards to get room, if throttle.allow_reverse
+    back_up_m: float = 0.25  # longest way driven backwards to get room, if throttle.allow_reverse
     back_up_speed: float = 45.0  # percent of the reverse range
     avoid_from_m: float = 0.55  # start driving around this far ahead
     passed_m: float = 0.08  # a thing this far behind the camera is behind the whole car
@@ -403,7 +403,7 @@ class BehaviorConfig:
     limit_length_m: float = 1.0
     warning_length_m: float = 0.40
     stop_wait_s: float = 1.0
-    parked_after_s: float = 1.0
+    parked_after_s: float = 1.5
     min_sightings: int = 2  # a single wrong detection must not stop the car
     memory_s: float = 0.6
     person_memory_s: float = 1.5
