@@ -10,7 +10,8 @@ The best 60-second drives of the car, driving by itself, clockwise. Last update:
 | white, 70 x 100 cm | pink, 70 x 100 cm | long white, 45 x 130 cm | simple pink |
 
 Numbers 1 and 4 are written on the boards. The other two have no number, so 5 and 6 are used only on this page.
-The pictures come from our films from above, straightened, with the car removed.
+The pictures come from our films from above, straightened, with the car removed. The photos that the simulator uses, of boards 1, 2, 4 and 5,
+are in [`tracks/`](../tracks).
 
 ## Real car
 
@@ -23,17 +24,21 @@ The pictures come from our films from above, straightened, with the car removed.
 
 **Do not compare boards by laps alone.** Board 6 has the easiest shape, with no hairpin turns. Board 1 was driven only
 with an early, slow version. On board 4 a second drive, with a 60 % limit, was slower
-(5.0 laps) and left the lane slightly at one hairpin. Version 7 with a 45 % limit was faster there (5.8 laps, best
+(5.0 laps) and left the lane once, for a moment, at the outer line. A third one, at 45 %, made 5.3 laps in the lane. Version 7 with a 45 % limit was faster there (5.8 laps, best
 lap 10.0 s), but crossed the outer line three times after the same hairpin, so it is not the record. Board 2 (white, 70 x 100 cm) has not been driven by the real car yet.
+
+Two more drives came close to a record. On board 6 version 6 made about 7 laps with a best lap of 8.0 s, but it cut the inner line for 0.4 s
+in the first turn and later touched the outer line (`live_20261227_171435`). On board 5 version 8 was about as fast as the record, 6 full
+laps and a best lap of 8.5 s, and seems to have stayed in the lane; that film is too blurred for an exact check (`live_20261227_161252`).
 
 ### Best lap by version
 
-| Board | Version 2 | Version 3 | Version 5 | Version 6 | Version 7 |
-|---|---|---|---|---|---|
-| 1 | - | 21.8 s | - | - | 9.2 s, cut the inner line |
-| 4 | 28.3 s | 20.9 s | 21.3 s | **10.8 s** | 10.0 s, crossed the outer line |
-| 5 | - | 17.6 s | 18.7 s | 10.6 s | **8.6 s** |
-| 6 | - | - | 16.3 s | - | **7.5 s** |
+| Board | Version 2 | Version 3 | Version 5 | Version 6 | Version 7 | Version 8 |
+|---|---|---|---|---|---|---|
+| 1 | - | 21.8 s | - | - | 9.2 s, cut the inner line | - |
+| 4 | 28.3 s | 20.9 s | 21.3 s | **10.8 s** | 10.0 s, crossed the outer line | - |
+| 5 | - | 17.6 s | 18.7 s | 10.6 s | 8.6 s | **8.5 s** |
+| 6 | - | - | 16.3 s | 8.0 s, cut the inner line | **7.5 s** | - |
 
 `-` means no full lap was measured.
 

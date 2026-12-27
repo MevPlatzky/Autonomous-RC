@@ -621,7 +621,7 @@ SIM = {"mode": "sim", "track": "white_45x130", "direction": "cw", "speed_cap": 1
 
 @pytest.fixture
 def sim_track(repo_root: Path) -> None:
-    if not (repo_root / "reference" / "images" / "8.jpeg").is_file():
+    if not (repo_root / "tracks" / "long_white.jpeg").is_file():
         pytest.skip("track photos are not available")
 
 

@@ -2,7 +2,7 @@
 
 **Feature**: `002-cv-pid-overlay-recorder`  
 **Date**: 2026-12-24  
-**Spec**: [spec.md](./spec.md) | **Data Model**: [data-model.md](../data-model.md)
+**Spec**: [spec.md](../spec.md) | **Data Model**: [data-model.md](../data-model.md)
 
 ---
 

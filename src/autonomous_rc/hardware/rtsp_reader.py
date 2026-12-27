@@ -33,6 +33,9 @@ MIN_LIVE_WAIT_S = 0.025
 FRESH_PICTURES = 2
 LATE_S = 0.2
 MAX_LATE_CHECK_S = 2.5  # then the stamps are not believed any more: a camera may restart its clock
+# The real frame rate is measured over the newest RATE_PICTURES pictures, once RATE_MIN_PICTURES came (2 s).
+RATE_PICTURES = 100
+RATE_MIN_PICTURES = 50
 
 
 @dataclass(frozen=True)
@@ -255,6 +258,7 @@ class LatestFrameGrabber:
         self._last_live_time: float | None = None
         self._late_check_until = float("-inf")
         self._stamp_offsets: deque[float] = deque(maxlen=50)  # arrival time - stamp, of recent live pictures
+        self._live_times: deque[float] = deque(maxlen=RATE_PICTURES)  # arrivals without a silence between them
         self._frame_idx = 0
         self._connected = False
         self._last_error: str | None = None
@@ -311,6 +315,7 @@ class LatestFrameGrabber:
             self._fresh = FRESH_PICTURES
             self._last_live_time = None
             self._stamp_offsets.clear()
+            self._live_times.clear()
             self._reopen_attempts = 0
             self._frame_idx = 0
             self._connected = False
@@ -430,6 +435,7 @@ class LatestFrameGrabber:
         with self._lock:
             if waited_s >= SILENCE_S:
                 self._fresh = 0
+                self._live_times.clear()
                 silent_s = now - self._last_live_time if self._last_live_time is not None else 0.0
                 self._late_check_until = now + min(silent_s, MAX_LATE_CHECK_S)
                 return False  # shown, but it may be as old as the silence
@@ -446,6 +452,7 @@ class LatestFrameGrabber:
                 self._fresh += 1
             else:
                 self._last_live_time = now
+                self._live_times.append(now)
                 if offset is not None:
                     self._stamp_offsets.append(offset)
             return False
@@ -507,11 +514,16 @@ class LatestFrameGrabber:
             return self._fresh >= FRESH_PICTURES and self._clock() - self._prev_frame_time <= window_s
 
     def get_metadata(self) -> VideoMetadata:
+        """Size and frame rate. The rate is measured once enough pictures came: the car announces 30 but sends 25."""
         with self._lock:
+            fps = self._fps if self._fps > 0.0 else 25.0
+            times = self._live_times
+            if len(times) >= RATE_MIN_PICTURES and times[-1] > times[0]:
+                fps = (len(times) - 1) / (times[-1] - times[0])
             return VideoMetadata(
                 width=self._width,
                 height=self._height,
-                fps=self._fps if self._fps > 0.0 else 25.0,
+                fps=fps,
                 frame_count=None,
             )
 

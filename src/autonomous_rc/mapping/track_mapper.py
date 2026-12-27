@@ -80,6 +80,8 @@ _MAX_POLYLINE = 160
 
 
 class MapState(str, Enum):
+    """What the map is doing now; it advises the driving only in LOCKED."""
+
     LEARNING = "LEARNING"
     LOCKED = "LOCKED"
     RELOCKING = "RELOCKING"

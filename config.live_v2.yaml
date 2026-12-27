@@ -6,7 +6,7 @@
 #   max_err_rate 4.0 and max_wheel_step 25: no single picture can throw the wheel from side to side.
 # Simulated clockwise with 1 to 5 frames of video delay. If the real delay is still about 7 frames
 # (see scripts/analyze_run.py), use config.live_v1.yaml: v2 leaves the lane then.
-# Use a speed cap of 100. Not yet driven on the real car.
+# Use a speed cap of 100. Driven on the real car for 60 s on 25 December 2026; it left the lane.
 car:
   ip: 172.16.11.1
   control_port: 23458

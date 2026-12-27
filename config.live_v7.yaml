@@ -1,5 +1,5 @@
-# Live profile v7: faster than config.live_v6.yaml in turns and on straights. EXPERIMENTAL: only driven in the
-# simulator, with the car measured from the overhead films of two v6 runs. v6 stays the proven default.
+# Live profile v7: faster than config.live_v6.yaml in turns and on straights, but less steady: on board 4,
+# with its hairpins, it crossed the outer line. Tuned with the car measured from films of two v6 runs. v6 stays the default; see docs/records.md.
 #
 # SPEED: 100 % is byte 175. Turn at full lock = min_speed + turn_throttle_boost = 51.6 % = byte 157 (v6: 152),
 #   straight = max_speed 70 % = byte 164 (v6: 160). It brakes by the distance it sees to the next turn.

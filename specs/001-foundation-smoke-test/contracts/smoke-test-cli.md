@@ -2,7 +2,7 @@
 
 **Feature**: `001-foundation-smoke-test`  
 **Date**: 2026-12-24  
-**Spec**: [spec.md](./spec.md)
+**Spec**: [spec.md](../spec.md)
 
 ---
 

@@ -240,9 +240,9 @@ def test_real_rectified_track_from_manifest(default_config: AppConfig, repo_root
     names = {e.name for e in entries}
     assert {"pink_70x100", "white_70x100_a", "white_70x100_b", "white_45x130", "dark_mat"} <= names
 
-    sample_img = repo_root / "reference" / "images" / "1.jpeg"
+    sample_img = repo_root / "tracks" / "board_4_pink.jpeg"
     if not sample_img.is_file():
-        pytest.skip("reference/images/1.jpeg not available")
+        pytest.skip("tracks/board_4_pink.jpeg not available")
 
     world = build_track("pink_70x100", direction="ccw", manifest_path=manifest)
     assert world.board_width_m == pytest.approx(0.70)

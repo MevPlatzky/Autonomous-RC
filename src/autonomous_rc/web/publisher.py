@@ -43,6 +43,7 @@ DIAGNOSTICS_HEADER = (
 
 
 def encode_jpeg(image: np.ndarray, max_width: int = STREAM_MAX_WIDTH, quality: int = JPEG_QUALITY) -> bytes:
+    """JPEG bytes of a picture, shrunk to max_width if it is wider."""
     h, w = image.shape[:2]
     if w > max_width:
         image = cv2.resize(image, (max_width, round(h * max_width / w)), interpolation=cv2.INTER_LINEAR)
@@ -66,6 +67,8 @@ class Diagnostics:
 
 @dataclass(frozen=True)
 class ViewFrame:
+    """One picture with everything the page and the recorder show about it."""
+
     packet: FramePacket
     lane: LaneEstimate
     command: ControlCommand

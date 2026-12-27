@@ -21,7 +21,7 @@ from autonomous_rc.recording import CSV_HEADER, RaceRecorder
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 TRACK_A_VIDEO = REPO_ROOT / "reference" / "videos" / "2026110811243200.mp4"
 TRACK_B_VIDEO = REPO_ROOT / "reference" / "videos" / "4.mp4"
-TRACK_C_IMAGE = REPO_ROOT / "reference" / "images" / "1.jpeg"
+TRACK_C_IMAGE = REPO_ROOT / "tracks" / "board_4_pink.jpeg"
 SAMPLE_VIDEO = REPO_ROOT / "runs" / "smoke_test_20261224_172830" / "sample.mp4"
 
 

@@ -3,7 +3,7 @@
 # assumed 0.08 s in total), and friction that almost stops the car at full lock with 40 % throttle.
 # Changes: delay compensation, lower gain, steady slow speed, and extra throttle in turns.
 # Use a speed cap of 100: the config itself is slow, and a cap below about 60 stalls the car in turns.
-# Not yet driven on the real car. Tuned clockwise only.
+# Driven on the real car only for 17 seconds (25 December 2026). Tuned clockwise only.
 car:
   ip: 172.16.11.1
   control_port: 23458

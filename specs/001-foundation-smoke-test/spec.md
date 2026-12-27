@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-24
 
-**Status**: Draft
+**Status**: Implemented. This is the original plan; the current requirements are in [docs/SRS.md](../../docs/SRS.md).
 
 **Input**: User description: "Phase 1 (Foundation & Hardware Smoke Test): 1. Complete analysis of reference/my-car-control and concise Hebrew explanation of how to connect to the car (protocol, IP/port, video source, and commands). 2. Define the architectural skeleton and unified contracts: CarBackend / FrameSource / Actuator, FramePacket, and normalized ControlCommand (wheel 0-100 where 50 is straight, speed 0-100). 3. Implement PhysicalCarBackend (including dedicated thread for latest frame without lag, fail-safe auto-stop on timeout > 500ms, and basic battery indicator: Full/Medium/Empty) and VideoFileBackend for reading MP4 files. 4. Interactive hardware smoke test script (scripts/hardware_smoke_test.py) that tests on the real car: forward, backward, right, left, emergency stop, live FPV video display, and saving a short sample clip to measure resolution and FPS. 5. Create initial README.md and baseline docs/SRS.md."
 

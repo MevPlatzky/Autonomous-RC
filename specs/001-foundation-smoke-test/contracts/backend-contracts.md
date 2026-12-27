@@ -2,7 +2,7 @@
 
 **Feature**: `001-foundation-smoke-test`  
 **Date**: 2026-12-24  
-**Spec**: [spec.md](./spec.md)
+**Spec**: [spec.md](../spec.md)
 
 This document defines the public Python interfaces separating core domain contracts, wire-level hardware modules, and concrete backend adapters.
 

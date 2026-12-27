@@ -13,15 +13,25 @@ dashed line, and steers the car about 25 times a second. Nobody touches the cont
 *A real run. Left: what the car sees, with the detected line in yellow and the learned map. Right: the same moment from above.
 In all real-run pictures here, the current version drew the markings on the recorded film.*
 
+## The Task
+
+**Problem:** drive a small car around a track using only its own camera. The program does not know the shape of the track or its colours in
+advance, the video arrives over Wi-Fi with a delay, and the line in the middle is dashed, so part of the time it is not visible.
+
+**In scope:** finding the lane, steering and speed control, a simulator, automatic tuning, recording of every run, and a web page for PC and phone.
+
+**Not in scope:** neural networks and reinforcement learning, avoiding obstacles or other cars, driving backwards during a race, and security.
+
 ## Results
 
 | 60 seconds, clockwise | Real car | Simulator |
 |---|---|---|
-| Pink board (no. 4) | **about 5.4 laps** | 5.3 laps |
+| Pink board (no. 4) | **5.4 laps**, all inside the lane | 5.3 laps |
 | Long white board | **about 5.5 laps** | 6.7 laps |
+| Simple pink board | **about 7 laps**, cut the inner line once and touched the outer line | not measured |
 
-The goal was one lap in under 60 seconds. These are the results of driving version 6, the default. On the pink board it leaves the lane slightly
-at one turn. The newer version 7 reaches 7.6 and 10.2 laps in the simulator, and drove 7 laps in 60 s with the real car on a simpler pink board, at a speed limit of 45 %. It touched the outer line once.
+The goal was one lap in under 60 seconds without leaving the lane. These are the results of driving version 6, the default. We checked the lane on films
+from above. In another drive on board 4 the car left the lane once, for a moment. Version 7 is faster but less steady: up to 7.7 laps on the simple pink board.
 [Records for each board, with pictures](docs/records.md)
 
 ![Real run on the long white board](docs/images/real_long_board.jpg)
@@ -53,7 +63,7 @@ Open the address it prints, on the PC or on a phone in the same Wi-Fi. Choose th
 *The driving screen, here with the simulator: steering, camera with the detected line and the map, speed, lap and time. The app is in Hebrew.*
 
 - **Real car:** first join the car's Wi-Fi (`FPV-...`). Keep a finger on **ESTOP** (`X`).
-- **Simulator:** needs the board photos from the course in `reference/images/` (`1`, `2`, `7` and `8.jpeg`). They are not in this repository.
+- **Simulator:** works right away, with no car. It drives on photos of our four boards, which are in [`tracks/`](tracks).
 
 Every run is recorded and can be replayed in the browser, next to a film from above:
 
