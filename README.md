@@ -16,7 +16,7 @@ dashed line, and steers the car about 25 times a second. Nobody touches the cont
 | Long white board | **about 5.5 laps** | 6.7 laps |
 
 The goal was one lap in under 60 seconds. These are the results of driving version 6, the default. On the pink board it leaves the lane slightly
-at one turn. The newer version 7 reaches 7.6 and 10.2 laps in the simulator, but on its first real drive it left the lane twice; that fault is fixed in the simulator and waits for a new real drive.
+at one turn. The newer version 7 reaches 7.6 and 10.2 laps in the simulator, and drove 7 laps in 60 s with the real car on another pink board, at a speed limit of 45 %. It touched the outer line once.
 [All measurements](docs/training_and_benchmark.md)
 
 ![Real run on the long white board](docs/images/real_long_board.jpg)
