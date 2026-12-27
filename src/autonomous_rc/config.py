@@ -211,6 +211,10 @@ class ControlConfig:
     # Throttle for the speed wanted this much later, given the modelled speed now. 0 = off.
     speed_lead_s: float = 0.0
     speed_lead_floor: float = 0.0  # lowest throttle percent it may ask for while slowing down
+    # Hairpins: once the wheel has been near full lock for long_turn_s, the throttle falls to long_turn_speed percent
+    # (over the same time again), because the car runs wide at the end of a long turn. Short turns keep their speed.
+    long_turn_s: float = 0.0  # 0 = off
+    long_turn_speed: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -1033,6 +1037,8 @@ def _parse_control(raw: dict[str, Any]) -> ControlConfig:
         ("sight_camera_height_m", 0.01, 0.5),
         ("speed_lead_s", 0.0, 2.0),
         ("speed_lead_floor", 0.0, 100.0),
+        ("long_turn_s", 0.0, 5.0),
+        ("long_turn_speed", 0.0, 100.0),
     ):
         value = _optional_float(sec, key, "control", getattr(ControlConfig, key))
         if not (low <= value <= high):

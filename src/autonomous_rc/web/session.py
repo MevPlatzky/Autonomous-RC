@@ -44,6 +44,7 @@ ACTIVE = ("RUNNING", "WAITING")  # WAITING: a stalled drive that goes on by itse
 # Offered in the UI, newest first. True marks a config that has not been proven on the real car: never the
 # default. Replaced versions stay on disk for looking at old runs, but offering them only invites mistakes.
 CONFIG_CHOICES = {
+    "config.live_v8.yaml": True,  # one setting for every board: v7 that slows down by itself in hairpins
     "config.live_v7.yaml": True,  # v6 with faster turns and straights, and a detector that keeps up with them
     "config.live_v6.yaml": False,  # calmer steering, looks farther ahead, faster everywhere
     "config.live_v5.yaml": True,  # v3 with later turn-in
@@ -754,9 +755,9 @@ class SessionManager:
             names.insert(0, default)
         return [{"name": n, "experimental": CONFIG_CHOICES.get(n, False)} for n in names]
 
-    def throttle_ranges(self) -> dict[str, dict[str, float]]:
+    def throttle_ranges(self) -> dict[str, dict[str, Any]]:
         """Per config: which throttle bytes 0..100 % means, and the percent a turn at full lock needs."""
-        ranges: dict[str, dict[str, float]] = {}
+        ranges: dict[str, dict[str, Any]] = {}
         for choice in self.configs():
             try:
                 cfg = load_config(self._resolve_config(choice["name"]))
@@ -766,6 +767,7 @@ class SessionManager:
                 "min_byte": cfg.throttle.min_effective_byte,
                 "max_byte": cfg.throttle.max_effective_byte,
                 "turn_pct": round(min(100.0, cfg.control.min_speed + cfg.control.turn_throttle_boost), 1),
+                "own_limit": cfg.control.long_turn_s > 0.0,  # sets its own speed: the slider starts at 100 %
             }
         return ranges
 

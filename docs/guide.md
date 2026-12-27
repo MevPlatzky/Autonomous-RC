@@ -125,11 +125,12 @@ python scripts/run_web.py             # simulator and real car
 python scripts/run_web.py --dry-run   # real camera, but no drive command is ever sent
 ```
 Open the printed `PC` address, or the `Phone` address from a phone on the same Wi-Fi (allow Python through the Windows firewall if asked). No internet or extra packages are needed. The default config is `config.live_v6.yaml`, otherwise the newest proven one that exists; choose another version in the advanced panel while the car is stopped (the active one is shown at the top of the drive screen). The panel also switches the track map on and off and shows failed Wi-Fi sends.
-- **Speed limit (slider):** it cuts the throttle off and does not scale it, so turns keep their throttle until the limit is below what they need. 100 % is byte 175 for versions 4, 6 and 7, and their slider starts at 45 % (byte 155). Leave it at 100 % for versions 1, 2, 3 and 5: they are slow by themselves, and below about 60 % the real car can stall in turns.
-- **Versions:** the advanced panel offers 7, 6, 5 and 3. `--config` selects any file. After adding a config or updating the code, restart `run_web.py`.
+- **Speed limit (slider):** it cuts the throttle off and does not scale it, so turns keep their throttle until the limit is below what they need. 100 % is byte 175 for versions 4, 6 and 7, and their slider starts at 45 % (byte 155). Version 8 limits itself: its slider starts at 100 % and can stay there. Leave it at 100 % for versions 1, 2, 3 and 5: they are slow by themselves, and below about 60 % the real car can stall in turns.
+- **Versions:** the advanced panel offers 8, 7, 6, 5 and 3. `--config` selects any file. After adding a config or updating the code, restart `run_web.py`.
 
 | Config | Turns / straights, highest byte | What it is | Real car |
 |---|---|---|---|
+| `config.live_v8.yaml` | 157, falls to 152 in hairpins / 160 | **One setting for every board**, also an unknown one: v7 that slows down by itself when a turn is long. Leave the slider at 100 %. **Clockwise only** | not driven yet. Simulator, 9 boards, no disturbances: stayed in the lane on 8 (v7 7, v6 4) |
 | `config.live_v7.yaml` | 157 / 164 | v6 with a detector that keeps up with higher speed; braking by the distance it sees. **Clockwise only.** Raise the slider in steps: 45 %, 55 %, 100 % | twice at 45 %: first 6 laps and left the lane twice; after the fix 7 laps in 60 s, touched the outer line once. Long white board at 60 %: 6.8 laps, stayed in the lane. Pink board 4 at 45 %: 5.8 laps, but crossed the outer line three times after a hairpin, so use v6 there |
 | `config.live_v6.yaml` (default) | 152 / 160 | calm steering that looks 20 cm ahead; full speed from 60 % on the slider | four full runs, 27 Dec 2026 |
 | `config.live_v5.yaml` | 149 / 149 | v3 with later turn-in, because v3 cut over the inner line at both hairpins | three runs of 50 to 60 s, 27 Dec 2026 |

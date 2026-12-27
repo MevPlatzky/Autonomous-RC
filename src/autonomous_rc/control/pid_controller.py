@@ -18,6 +18,7 @@ _SURE_CONFIDENCE = 0.2  # share of the picture rows with a dash, below which one
 _SURE_HOLD_S = 0.25  # how long the last clearly seen turn is kept through such frames
 _ERROR_PER_RAD = 0.766  # lateral_error per radian of yaw near the image centre (focal_ratio / 0.5)
 _HARD_TURN = 25.0  # wheel percent from the middle beyond which the map may not steer against the camera
+_LONG_TURN_LOCK = 0.7  # share of full lock from which the wheel counts as "still in a hard turn"
 _LOST_STOP_RAMP_S = 0.3  # after the hold window the car rolls to a stop within this time
 
 
@@ -68,6 +69,7 @@ class PidSpeedController:
         self._sure_offset = 0.0
         self._lost_since: float | None = None
         self._holding_turn = False
+        self._lock_time = 0.0
         self._car = CarModel(CarParams.from_control(control_cfg))
 
     @property
@@ -125,6 +127,7 @@ class PidSpeedController:
         self._sure_at = None
         self._lost_since = None
         self._holding_turn = False
+        self._lock_time = 0.0
         self._car.reset()
 
     def _held_turn(self) -> float:
@@ -271,6 +274,11 @@ class PidSpeedController:
             speed += cfg.turn_throttle_boost * steer_norm
             if cfg.speed_lead_s > 0.0 or cfg.sight_turn_speed_mps > 0.0:
                 speed = self._planned_throttle(speed, steer_norm, lane, ts)
+        # A wheel that stays near full lock means a hairpin; a short dip (one noisy frame) does not end it at once.
+        self._lock_time = min(2.0 * cfg.long_turn_s, max(0.0, self._lock_time + (dt if steer_norm >= _LONG_TURN_LOCK else -2.0 * dt)))
+        if cfg.long_turn_s > 0.0 and self._lock_time > cfg.long_turn_s:
+            share = self._lock_time / cfg.long_turn_s - 1.0
+            speed -= share * max(0.0, speed - cfg.long_turn_speed)
         if hint is not None and trust > 0.0:
             # Never below the throttle that still turns the car at this steering lock.
             floor = min(speed, cfg.min_speed + cfg.turn_throttle_boost * steer_norm)

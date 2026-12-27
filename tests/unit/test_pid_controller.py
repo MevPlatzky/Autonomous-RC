@@ -328,3 +328,29 @@ def test_delay_compensation_never_steers_away_from_a_far_line(default_config: Ap
 
     assert last_wheel(1.0) < 50.0
     assert last_wheel(0.7) >= 50.0
+
+
+def _speeds_in_turn(default_config: AppConfig, frames: int, long_turn_s: float) -> list[float]:
+    control = replace(
+        default_config.control, kp=100.0, ki=0.0, kd=0.0, max_wheel_step=100.0, long_turn_s=long_turn_s, long_turn_speed=10.0
+    )
+    ctrl = PidSpeedController(control)
+    return [ctrl.compute(_lane(0.9), timestamp=i * 0.04).speed for i in range(frames)]
+
+
+def test_only_a_long_turn_slows_the_car_down(default_config: AppConfig) -> None:
+    off, on = (_speeds_in_turn(default_config, 40, s) for s in (0.0, 0.24))
+    assert on[:6] == off[:6]  # a short turn keeps its speed
+    assert on[9] < off[9] and on[-1] == pytest.approx(10.0)
+    assert all(a >= b for a, b in zip(on, on[1:]))  # slows down smoothly
+
+
+def test_speed_returns_after_a_long_turn(default_config: AppConfig) -> None:
+    control = replace(
+        default_config.control, kp=100.0, ki=0.0, kd=0.0, max_wheel_step=100.0, long_turn_s=0.24, long_turn_speed=10.0
+    )
+    ctrl = PidSpeedController(control)
+    for i in range(40):
+        ctrl.compute(_lane(0.9), timestamp=i * 0.04)
+    speeds = [ctrl.compute(_lane(0.0), timestamp=(40 + i) * 0.04).speed for i in range(8)]
+    assert speeds[-1] == pytest.approx(control.max_speed)

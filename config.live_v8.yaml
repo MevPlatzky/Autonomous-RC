@@ -1,0 +1,324 @@
+# Live profile v8: one setting for every board. Nothing has to be chosen or changed before a race.
+# It is config.live_v7.yaml with two changes; everything else is the same.
+#
+# 1. long_turn_s, long_turn_speed: the car finds hairpins by itself. When the wheel has been near full lock for
+#    0.25 s, the throttle falls to 38.6 % = byte 152 (the turning speed of v6) within the next 0.25 s. Short turns keep
+#    the speed of v7. In the real v7 runs of 27 December 2026 this rule would have acted 40 % of the time on the
+#    pink hairpin board, where v7 crossed the outer line three times, and 3 % on the long white board.
+#      Still runs wide in hairpins: long_turn_speed 35. Too slow in them: 42.
+# 2. max_speed 60 (v7: 70) = byte 160, the fastest byte driven cleanly on a track. The web slider can stay at 100 %.
+#
+# Clockwise only, like v7. Notes on the other values are in config.live_v7.yaml.
+car:
+  ip: 172.16.11.1
+  control_port: 23458
+  rtsp_url: rtsp://172.16.11.1/live/ch00_1
+  rtsp_substream_candidates:
+  - rtsp://172.16.11.1/live/ch00_1
+  - rtsp://172.16.11.1/live/ch00_0
+  - rtsp://172.16.11.1/live/ch01_1
+  rtsp_transport: udp
+  rtsp_ffmpeg_options: fflags;nobuffer|flags;low_delay|max_delay;0|reorder_queue_size;0
+  rtsp_buffer_size: 1
+  rtsp_decoder_threads: 1
+  connect_timeout_s: 5.0
+protocol:
+  base_packet_hex: ca 47 d5 00 00 00 00 00 66 80 80 80 00 00 80 99
+  steering_offset: 9
+  throttle_offset: 10
+  checksum_offset: 14
+  checksum_input_offsets:
+  - 9
+  - 10
+  - 11
+steering:
+  center_byte: 113
+  min_byte: 53
+  max_byte: 198
+  left_max_offset: 60
+  right_max_offset: 85
+  step_percent: 10.0
+  invert: false
+throttle:
+  stop_byte: 128
+  min_effective_byte: 138
+  max_effective_byte: 175
+  # Speed on a straight before friction (m/s) for a throttle byte. Up to 160 it is fitted to the overhead films of
+  # two runs of 27 December 2026 (054727, 054949); above, it is estimated from the 0.8 s floor test of that day.
+  speed_curve:
+  - [138, 0]
+  - [149, 0.29]
+  - [155, 0.485]
+  - [160, 0.56]
+  - [175, 0.74]
+  - [200, 0.93]
+  - [230, 1.03]
+  - [255, 1.08]
+  reverse_test_offset: 10
+  invert: false
+safety:
+  heartbeat_interval_s: 0.05
+  watchdog_timeout_ms: 500.0
+  stall_hold_s: 0.3
+  stall_fault_s: 3.5
+  stream_reopen_s: 1.2
+  stop_burst_count: 10
+  stop_burst_interval_s: 0.05
+battery:
+  full_until_minutes: 8.0
+  medium_until_minutes: 14.0
+smoke_test:
+  default_clip_duration_s: 5.0
+  output_dir: runs
+  display_width: 640
+  display_height: 360
+  default_forward_speed: 27.6
+video_file:
+  fallback_fps: 25.0
+perception:
+  working_width: 360
+  resize_interpolation: area
+  roi_top_ratio: 0.56
+  roi_bottom_ratio: 0.98
+  roi_top_width_ratio: 0.85
+  roi_bottom_width_ratio: 1.0
+  lookahead_ratio: 0.5
+  blur_kernel_size: 5
+  num_scanlines: 8
+  fit_degree: 1
+  ema_alpha: 0.9
+  min_confidence: 0.25
+  max_coast_frames: 6
+  coast_decay: 0.92
+  lost_decay: 0.8
+  gating_width_ratio: 0.22
+  max_err_jump: 0.3
+  reacquire_confirm_frames: 3
+  border_tracking: true
+  border_kernel_height: 15
+  border_min_width_ratio: 0.2
+  single_border_fallback: true
+  horizon_ratio: 0.5
+  focal_ratio: 0.532
+  edge_margin_ratio: 0.764
+  edge_bias_max: 0.18
+  default_profile: white_board_black_dash
+  profiles:
+    dark_mat_white_dash:
+      polarity: light_on_dark
+      morph_kernel_width: 21
+      contrast_threshold: 30
+      max_marking_saturation: 85
+      min_component_area: 12
+      max_component_area: 2500
+      max_stroke_width_ratio: 0.16
+      max_dash_height_ratio: 0.65
+      max_row_fill_ratio: 0.35
+      filter_solid_borders: false
+      use_border_midpoint_fallback: false
+      min_lane_width_ratio: 0.18
+      max_lane_width_ratio: 0.85
+      road_color_bgr: null
+      road_color_tolerance: 45.0
+      max_chroma_residual: 50.0
+    white_board_black_dash:
+      polarity: dark_on_light
+      morph_kernel_width: 19
+      contrast_threshold: 25
+      max_marking_saturation: null
+      min_component_area: 10
+      max_component_area: 1800
+      max_stroke_width_ratio: 0.14
+      max_dash_height_ratio: 0.48
+      max_row_fill_ratio: 0.4
+      filter_solid_borders: true
+      use_border_midpoint_fallback: true
+      min_lane_width_ratio: 0.18
+      max_lane_width_ratio: 0.78
+      road_color_bgr: null
+      road_color_tolerance: 45.0
+      max_chroma_residual: 50.0
+    pink_board_black_dash:
+      polarity: dark_on_light
+      morph_kernel_width: 19
+      contrast_threshold: 23
+      max_marking_saturation: null
+      min_component_area: 10
+      max_component_area: 1800
+      max_stroke_width_ratio: 0.14
+      max_dash_height_ratio: 0.48
+      max_row_fill_ratio: 0.4
+      filter_solid_borders: true
+      use_border_midpoint_fallback: true
+      min_lane_width_ratio: 0.18
+      max_lane_width_ratio: 0.78
+      road_color_bgr: null
+      road_color_tolerance: 55.0
+      max_chroma_residual: 50.0
+    light_on_dark:
+      polarity: light_on_dark
+      morph_kernel_width: 21
+      contrast_threshold: 26
+      max_marking_saturation: null
+      min_component_area: 12
+      max_component_area: 2500
+      max_stroke_width_ratio: 0.18
+      max_dash_height_ratio: 0.65
+      max_row_fill_ratio: 0.4
+      filter_solid_borders: false
+      use_border_midpoint_fallback: false
+      min_lane_width_ratio: 0.18
+      max_lane_width_ratio: 0.85
+      road_color_bgr: null
+      road_color_tolerance: 45.0
+      max_chroma_residual: 50.0
+    dark_on_light:
+      polarity: dark_on_light
+      morph_kernel_width: 19
+      contrast_threshold: 24
+      max_marking_saturation: null
+      min_component_area: 10
+      max_component_area: 2000
+      max_stroke_width_ratio: 0.16
+      max_dash_height_ratio: 0.5
+      max_row_fill_ratio: 0.4
+      filter_solid_borders: true
+      use_border_midpoint_fallback: true
+      min_lane_width_ratio: 0.18
+      max_lane_width_ratio: 0.8
+      road_color_bgr: null
+      road_color_tolerance: 45.0
+      max_chroma_residual: 50.0
+  dash_chain_z: 5.255
+  turn_in_bias: 0.05
+  turn_in_start_z: 4.323
+  turn_in_left_extra_z: 1.54
+  turn_in_full_z: 3.189
+  wide_entry_bias: 0.16
+  wide_entry_z: 9.409
+  max_err_rate: 7.145
+  gap_contrast_ratio: 0.579
+  confirm_sweep: 0.4
+control:
+  kp: 60.0
+  ki: 0.0
+  kd: 5.5
+  integral_limit: 15.0
+  derivative_alpha: 0.6
+  dt_min_s: 0.005
+  dt_max_s: 0.25
+  nominal_dt_s: 0.04
+  lost_integral_decay: 0.5
+  max_wheel_step: 60.0
+  min_speed: 41.0
+  max_speed: 60.0
+  long_turn_s: 0.25
+  long_turn_speed: 38.6
+  lost_lane_speed: 13.78
+  curvature_speed_weight: 1.328
+  speed_curve_power: 0.732
+  preview_speed_weight: 0.95
+  derivative_dt_min_s: 0.02
+  lost_hold_s: 0.5
+  lost_hold_decay: 0.8
+  lost_hold_speed: 20.68
+  # First real drive (27 Dec, 11:34): in the turn after the left straight the line left the picture and the wheel
+  # jumped from full right to full left, twice. Now a turn is kept for 0.25 s while no line is clearly seen, and
+  # delay compensation cannot steer away from a line that is far to one side.
+  coast_hold_turn: 12.0
+  delay_comp_keep_error: 0.7
+  speed_deadband: 0.106
+  left_steer_gain: 2.6
+  preview_steer_gain: 80.0
+  lane_bias: 0.0
+  turn_throttle_boost: 10.6
+  sight_turn_speed_mps: 0.12
+  sight_margin_m: 0.0
+  sight_camera_height_m: 0.052
+  speed_lead_s: 0.0
+  speed_lead_floor: 0.0
+  delay_comp: 1.3
+  plant_delay_s: 0.13
+  plant_steer_tau_s: 0.12
+  plant_speed_tau_s: 0.42
+  plant_speed_mps: 0.446
+  plant_static_drag_mps: 0.085
+  plant_steer_drag_mps: 0.095
+  plant_curvature_left: 7.0
+  plant_curvature_right: 10.4
+overlay:
+  centerline_color_bgr:
+  - 0
+  - 255
+  - 255
+  centerline_thickness: 4
+  lookahead_radius: 7
+  show_roi_guide: true
+  hud_alpha: 0.55
+  border_color_bgr:
+  - 255
+  - 255
+  - 0
+recorder:
+  output_dir: runs
+  codec: mp4v
+  queue_size: 120
+  mode: offline_lossless
+simulation:
+  default_track: pink_70x100
+  tracks_manifest: sim_tracks.yaml
+  default_direction: cw
+  width: 640
+  height: 360
+  fps: 25.3
+  duration_s: 60.0
+  target_laps: 0
+  stop_on_offtrack: false
+  camera_height_m: 0.039
+  camera_pitch_deg: 0.0
+  camera_hfov_deg: 110.4
+  barrel_k1: -0.53
+  camera_forward_m: 0.025
+  body_width_m: 0.034
+  wheelbase_m: 0.04
+  max_speed_mps: 0.446
+  ref_throttle_byte: 155
+  left_max_steer_deg: 15.6422
+  right_max_steer_deg: 22.5873
+  throttle_response_tau_s: 0.42
+  latency_frames: 3
+  frame_drop_prob: 0.0
+  brightness_jitter: 0.12
+  contrast_jitter: 0.08
+  shadow_strength: 0.15
+  noise_std: 4.0
+  start_lateral_jitter_m: 0.015
+  start_yaw_jitter_deg: 6.0
+  steer_response_tau_s: 0.12
+  static_drag_mps: 0.085
+  steer_drag_mps: 0.095
+  steer_center_error_pct: -3.2
+# Track map learned from the camera during the first lap, with a mini-map in the overlay.
+# Try it on the car in this order: --map show (draws only, steering untouched), then --map assist.
+mapping:
+  enabled: false
+  assist: true
+  wheel_authority: 8.0   # largest wheel percent the map may add; the camera keeps the rest
+  line_gain: 3.0         # wheel percent per centimetre between the racing line ahead and the lane centre
+  brake_share: 0.3       # part of the planned slowdown before turns that is applied; never speeds up
+  max_throttle: 34.5
+  # The first guess of the steering centre is simulation.steer_center_error_pct (one place to calibrate).
+  # Closing error of the first lap above which the map is only shown, even with --map assist:
+  max_closure_angle_deg: 25.0
+  max_closure_pos_cm: 12.0         # about one lane width
+  max_closure_scale_error: 0.10
+  # Turning and distance are measured in the pictures, not computed from the commands (no wheel sensor).
+  # Lens fitted to the overhead film of live_20261227_022625, then checked together with the factors on
+  # live_20261225_134643: in both, the path measured over a whole lap is within about 2 cm (rms) of the film.
+  visual_odometry: true
+  horizon_ratio: 0.51
+  focal_ratio: 0.532
+  barrel_k1: 0.403
+  camera_height_m: 0.0387
+  visual_yaw_scale: 1.0
+  visual_forward_scale: 1.06

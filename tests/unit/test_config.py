@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import fields
+from dataclasses import fields, replace
 import math
 from pathlib import Path
 
@@ -357,6 +357,16 @@ def test_live_v7_is_faster_than_v6_within_the_tried_bytes(repo_root: Path) -> No
     assert sim.steer_center_error_pct == -3.2 and v7.mapping.enabled is False
     assert (v7.control.coast_hold_turn, v7.control.delay_comp_keep_error) == (12.0, 0.7)
     assert (v6.control.coast_hold_turn, v6.control.delay_comp_keep_error) == (0.0, 1.0)  # off: v6 drives as before
+
+
+def test_live_v8_is_v7_with_a_hairpin_rule_and_a_proven_top_speed(repo_root: Path) -> None:
+    v6, v7, v8 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v6", "v7", "v8"))
+    assert v6.control.long_turn_s == v7.control.long_turn_s == 0.0  # off: v6 and v7 drive as before
+    same = replace(v8.control, long_turn_s=0.0, long_turn_speed=0.0, max_speed=v7.control.max_speed)
+    assert replace(v8, control=same) == v7
+    assert round(_byte(v8, v8.control.max_speed)) <= 160  # the fastest byte driven cleanly on a track
+    assert v8.control.long_turn_s > 0.0
+    assert _byte(v8, v8.control.long_turn_speed) <= _byte(v6, v6.control.min_speed + v6.control.turn_throttle_boost)
 
 
 @pytest.mark.parametrize(

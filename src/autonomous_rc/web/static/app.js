@@ -132,7 +132,7 @@ const range = config => info?.throttle?.[config];
 const realCap = config => {
   if (!config.startsWith("config.live")) return 35;
   const r = range(config);
-  return r && r.max_byte > PROVEN_BYTE ? Math.floor(100 * (PROVEN_BYTE - r.min_byte) / (r.max_byte - r.min_byte)) : 100;
+  return r && !r.own_limit && r.max_byte > PROVEN_BYTE ? Math.floor(100 * (PROVEN_BYTE - r.min_byte) / (r.max_byte - r.min_byte)) : 100;
 };
 // The cap cuts the throttle off, it does not scale it: a cap above what turns need leaves them as they are.
 // Version 6 turns at full lock with byte 152 on the real car, so more than that is never needed to keep moving.
@@ -151,7 +151,7 @@ function chosenConfig() {
   const saved = store.get("rc-config");
   return info.configs.some(c => c.name === saved) ? saved : info.config;
 }
-const CONFIG_NOTES = { 7: "הכי מהירה", 6: "מהירה וחלקה", 5: "פנייה מאוחרת" };
+const CONFIG_NOTES = { 8: "לכל לוח", 7: "הכי מהירה", 6: "מהירה וחלקה", 5: "פנייה מאוחרת" };
 const versionOf = name => /^config\.live_v(\d+)\.yaml$/.exec(name)?.[1];
 function configLabel(name) {
   const version = versionOf(name);
