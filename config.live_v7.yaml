@@ -105,7 +105,7 @@ perception:
   single_border_fallback: true
   horizon_ratio: 0.5
   focal_ratio: 0.532
-  edge_margin_ratio: 0.562
+  edge_margin_ratio: 0.764
   edge_bias_max: 0.18
   default_profile: white_board_black_dash
   profiles:
@@ -194,15 +194,15 @@ perception:
       road_color_bgr: null
       road_color_tolerance: 45.0
       max_chroma_residual: 50.0
-  dash_chain_z: 5.2
+  dash_chain_z: 5.255
   turn_in_bias: 0.05
-  turn_in_start_z: 4.5
-  turn_in_left_extra_z: 2.4
+  turn_in_start_z: 4.323
+  turn_in_left_extra_z: 1.54
   turn_in_full_z: 3.189
   wide_entry_bias: 0.16
   wide_entry_z: 9.409
-  max_err_rate: 7.0
-  gap_contrast_ratio: 0.6
+  max_err_rate: 7.145
+  gap_contrast_ratio: 0.579
   confirm_sweep: 0.4
 control:
   kp: 60.0
