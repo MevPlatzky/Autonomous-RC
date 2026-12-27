@@ -77,6 +77,8 @@ def host_allowed(host: str) -> bool:
 
 
 class WebServer(ThreadingHTTPServer):
+    """HTTP server with one thread per request; holds the drive session and the gallery."""
+
     daemon_threads = True
     request_queue_size = 32
     # On Windows SO_REUSEADDR would let two servers share one port silently.
@@ -109,6 +111,8 @@ class WebServer(ThreadingHTTPServer):
 
 
 class Handler(BaseHTTPRequestHandler):
+    """Routes of the page: files, state, commands and picture streams."""
+
     server: WebServer
     protocol_version = "HTTP/1.1"
     server_version = "ex4-web"

@@ -18,10 +18,10 @@ The short version is in the [README](../README.md).
 | Recording | `original.mp4`, `overlay.mp4`, `telemetry.csv` for every run | works |
 | Simulator | drives on photos of the four real boards ([review](simulator_review.md)) | works |
 | Tuning and benchmark | `scripts/tune_simulator.py`, `scripts/run_simulator.py` | works |
-| Web page for PC and phone | simulator, real car, recordings | works; the lap counter and sounds are not yet tried with the real car |
+| Web page for PC and phone | simulator, real car, recordings | works, also with the real car: the camera counted the laps live. Phone sizes were checked in a browser, not on a real phone |
 | Track map | learns the track in the first lap and draws it | drawn only; steering with it was tried only in the simulator |
 
-Known gaps: battery times are estimates, not measurements, and the light of the demo room has not been tested.
+Known gaps: battery times are estimates, not measurements, and in one room with stronger lamps version 6 lost the line; the cause is not known.
 
 ## Architecture Overview (Hexagonal / Ports & Adapters)
 
@@ -29,9 +29,28 @@ The same detector and controller run on three interchangeable sources: a recorde
 read it, find the lane, compute steering and speed, send the command. Drawing, recording and the web page run afterwards, so they cannot
 delay the car.
 
+```mermaid
+flowchart LR
+    subgraph sources [One of three sources]
+        V[Recorded video]
+        S[Simulator]
+        C[Real car: camera over Wi-Fi]
+    end
+    sources -->|picture| D[Lane detector]
+    D -->|distance from the line, turn ahead| P[PID steering and speed]
+    P -->|wheel and speed, 0 to 100| A[Simulator physics or car over UDP]
+    P -.->|afterwards, in other threads| O[Drawing the line and gauges]
+    O -.-> R[Recorder: two videos and a CSV]
+    O -.-> W[Web page on PC or phone]
+    D -.-> M[Track map and lap counter]
+```
+
+Solid arrows are the driving loop; dotted arrows never hold it up.
+
 ```text
 config.yaml, config.live_v*.yaml   # All tunable numbers; no thresholds in the code
 sim_tracks.yaml                    # The boards of the simulator
+tracks/                            # Photos of these boards
 src/autonomous_rc/
 ├── config.py                      # Typed YAML loader + strict validation
 ├── pipeline.py                    # AutonomousPipeline: the same loop for every backend
@@ -53,7 +72,7 @@ scripts/
 ├── analyze_run.py                 # What happened in a recorded run
 ├── hardware_smoke_test.py         # First check of a car
 └── calibrate_car.py               # Measure the car with raw control bytes
-tests/                             # 443 unit tests, 7 on real videos and images
+tests/                             # Unit tests, and tests on real videos and images
 ```
 
 ## Connecting to the Physical RC Car (Verified Defaults)
@@ -77,7 +96,7 @@ pip install -r requirements.txt
 ```powershell
 pytest tests/unit tests/integration -v
 ```
-The unit tests need no car and no videos. The integration tests use recordings from `reference/` and `runs/` and are skipped without them.
+The unit tests need no car and no videos. Most integration tests use recordings from `reference/` and `runs/`, which are not in the repository, and are skipped without them.
 
 ### 3. Probe Available RTSP Sub-Streams (Optional, Safe — No Drive Commands)
 After connecting to the car's Wi-Fi:
@@ -115,7 +134,7 @@ Process any FPV video or still track image and generate synchronized `original.m
 python scripts/run_video_pipeline.py --list-profiles
 python scripts/run_video_pipeline.py --video reference/videos/2026110811243200.mp4
 python scripts/run_video_pipeline.py --video reference/videos/4.mp4
-python scripts/run_video_pipeline.py --image reference/images/1.jpeg
+python scripts/run_video_pipeline.py --image tracks/board_4_pink.jpeg
 ```
 Add `--show` for a live preview window or `--no-record` to print throughput/detection stats only.
 
@@ -147,7 +166,8 @@ Open the printed `PC` address, or the `Phone` address from a phone on the same W
 - **Picture:** the browser draws lane marks and map itself over the plain camera picture, so they are sharp on any screen. The marks travel with the picture they belong to (`/stream/drive`).
 - **Sounds and animations** are made in the browser (no files) and never delay a command; `MUTE` is on the home and drive screens.
 - **Speed %** is the command sent to the car, not a measured speed.
-- **Track map (shown by default):** every drive learns the track during the first lap and draws a mini-map (white: borders, green: planned racing line, orange: the car) into the live view and `overlay.mp4`; steering is untouched, and the map runs in its own low-priority process so that it cannot delay the car. The button in the advanced panel switches it off and on, also while driving; `--map off` starts without it. `--map assist` also lets the map lean the car toward the racing line ahead (at most 8 % wheel) and slow it before turns. Assist stays off (mini-map only) when the first lap misses its own start by more than 25°, 12 cm or 10 % in scale (`mapping.max_closure_*`). Recorded runs save these numbers, the steering centre and the reason for a block under `mapping` in `run_meta.json`. The camera always wins: as soon as the picture contradicts the map, its influence drops to 0 (`RELOCKING`). The same option exists in `run_live.py` and in `run_simulator.py`, which shows the map only with `--record` or `--show`. With `mapping.visual_odometry` (on in `config.live_v5.yaml`) turning and distance are measured in the camera pictures instead of being computed from the commands, since the car has no wheel sensor. Replaying the real run of 27 December, the first lap then misses its own start by 8 cm instead of 28 cm. The map is relearned on every START. It was checked in the simulator and on a recorded real run, not yet while steering the real car.
+- **Track map (shown by default):** every drive learns the track during the first lap and draws a mini-map (white: borders, yellow: planned racing line, orange: the car) into the live view and `overlay.mp4`; steering is untouched, and the map runs in its own low-priority process so that it cannot delay the car. The button in the advanced panel switches it off and on, also while driving; `--map off` starts without it. `--map assist` also lets the map lean the car toward the racing line ahead (at most 8 % wheel) and slow it before turns. Assist stays off (mini-map only) when the first lap misses its own start by more than 25°, 12 cm or 10 % in scale (`mapping.max_closure_*`). Recorded runs save these numbers, the steering centre and the reason for a block under `mapping` in `run_meta.json`. The camera always wins: as soon as the picture contradicts the map, its influence drops to 0 (`RELOCKING`). The same option exists in `run_live.py` and in `run_simulator.py`, which shows the map only with `--record` or `--show`. With `mapping.visual_odometry` (on in `config.live_v5.yaml`) turning and distance are measured in the camera pictures instead of being computed from the commands, since the car has no wheel sensor. Replaying the real run of 27 December, the first lap then misses its own start by 8 cm instead of 28 cm. The map is relearned on every START. The drawn map has run in real drives; steering with it was tried only in the simulator.
+- **Video speed:** the car's stream announces 30 pictures a second but sends about 25. Recordings use the measured rate. Real-car videos up to and including the drives of 27 December 2026 have the announced rate and play about 20 % too fast; their `telemetry.csv` has the right times.
 - Recorded races are saved under `runs/` and appear in the gallery (`--runs-dir` selects another folder).
 
 ### 7. What Happened in That Run?

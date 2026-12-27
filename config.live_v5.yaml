@@ -14,7 +14,7 @@
 # SPEED: throttle, steering bytes and all speed settings are those of v3 (100 % = byte 155).
 # plant_* and simulation: the car as filmed. It reacts to the throttle faster than v3 assumed (0.3 s, not 0.94 s).
 #
-# Experimental: checked in the simulator only, not yet driven on the real car.
+# Driven on the real car three times on 27 December 2026, 50 to 60 s each. Replaced by config.live_v6.yaml.
 car:
   ip: 172.16.11.1
   control_port: 23458

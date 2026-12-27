@@ -34,6 +34,8 @@ from autonomous_rc.simulation import (
 
 @dataclass(frozen=True)
 class TunableParams:
+    """The ten parameters that the search changes."""
+
     kp: float
     ki: float
     kd: float

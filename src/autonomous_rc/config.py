@@ -11,6 +11,8 @@ import yaml
 
 @dataclass(frozen=True)
 class CarConfig:
+    """Addresses and video options of the car."""
+
     ip: str
     control_port: int
     rtsp_url: str
@@ -24,6 +26,8 @@ class CarConfig:
 
 @dataclass(frozen=True)
 class ProtocolConfig:
+    """Layout and timing of the control packets."""
+
     base_packet_hex: str
     steering_offset: int
     throttle_offset: int
@@ -37,6 +41,8 @@ class ProtocolConfig:
 
 @dataclass(frozen=True)
 class SteeringConfig:
+    """Steering bytes: straight ahead, and the limit to each side."""
+
     center_byte: int
     left_max_offset: int
     right_max_offset: int
@@ -48,6 +54,8 @@ class SteeringConfig:
 
 @dataclass(frozen=True)
 class ThrottleConfig:
+    """Throttle bytes: stop, the slowest one that moves the car, and the upper limit."""
+
     stop_byte: int
     min_effective_byte: int
     max_effective_byte: int
@@ -61,6 +69,8 @@ class ThrottleConfig:
 
 @dataclass(frozen=True)
 class SafetyConfig:
+    """Time limits after which the car is stopped."""
+
     heartbeat_interval_s: float
     watchdog_timeout_ms: float  # an emergency stop can be released only with a picture younger than this
     stop_burst_count: int
@@ -72,12 +82,16 @@ class SafetyConfig:
 
 @dataclass(frozen=True)
 class BatteryConfig:
+    """Driving minutes at which the battery estimate changes. Not measured."""
+
     full_until_minutes: float
     medium_until_minutes: float
 
 
 @dataclass(frozen=True)
 class SmokeTestConfig:
+    """Speeds and clip settings of scripts/hardware_smoke_test.py."""
+
     default_clip_duration_s: float
     output_dir: str
     display_width: int
@@ -87,11 +101,15 @@ class SmokeTestConfig:
 
 @dataclass(frozen=True)
 class VideoFileConfig:
+    """Playback of recorded videos."""
+
     fallback_fps: float
 
 
 @dataclass(frozen=True)
 class TrackProfileConfig:
+    """One kind of board: dark lines on a light surface, or the opposite."""
+
     polarity: str
     morph_kernel_width: int
     contrast_threshold: int
@@ -112,6 +130,8 @@ class TrackProfileConfig:
 
 @dataclass(frozen=True)
 class PerceptionConfig:
+    """Lane detection: picture size, region of interest, thresholds, smoothing."""
+
     working_width: int
     resize_interpolation: str
     roi_top_ratio: float
@@ -157,6 +177,8 @@ class PerceptionConfig:
 
 @dataclass(frozen=True)
 class ControlConfig:
+    """PID gains, braking before turns, and compensation of the car's delay."""
+
     kp: float
     ki: float
     kd: float
@@ -219,6 +241,8 @@ class ControlConfig:
 
 @dataclass(frozen=True)
 class OverlayConfig:
+    """Look of the line and gauges drawn on the video."""
+
     centerline_color_bgr: tuple[int, int, int]
     centerline_thickness: int
     lookahead_radius: int
@@ -229,6 +253,8 @@ class OverlayConfig:
 
 @dataclass(frozen=True)
 class RecorderConfig:
+    """Files and queue of the race recorder."""
+
     output_dir: str
     codec: str
     queue_size: int
@@ -237,6 +263,8 @@ class RecorderConfig:
 
 @dataclass(frozen=True)
 class SimulationConfig:
+    """Model of the car and its camera in the simulator."""
+
     default_track: str = "pink_70x100"
     tracks_manifest: str = "sim_tracks.yaml"
     default_direction: str = "ccw"
@@ -335,6 +363,8 @@ class MappingConfig:
 
 @dataclass(frozen=True)
 class AppConfig:
+    """All sections of one YAML file."""
+
     car: CarConfig
     protocol: ProtocolConfig
     steering: SteeringConfig

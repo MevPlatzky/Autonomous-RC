@@ -2,7 +2,7 @@
 
 **Purpose**: Validate specification completeness and quality before proceeding to planning
 **Created**: 2026-12-24
-**Feature**: [spec.md](file:///c:/dev/ex4-autonomous-rc/specs/001-foundation-smoke-test/spec.md)
+**Feature**: [spec.md](../spec.md)
 
 ## Content Quality
 

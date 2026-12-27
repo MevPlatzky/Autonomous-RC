@@ -63,15 +63,18 @@ class Match:
 
 
 def rotation(yaw: float) -> np.ndarray:
+    """2 x 2 matrix that turns points left by yaw (radians)."""
     c, s = math.cos(yaw), math.sin(yaw)
     return np.array([[c, -s], [s, c]])
 
 
 def wrap_angle(angle: float) -> float:
+    """The same angle between -pi and pi."""
     return (angle + math.pi) % (2.0 * math.pi) - math.pi
 
 
 def compose(pose: np.ndarray, forward: float, left: float, yaw: float) -> np.ndarray:
+    """Pose after moving forward and left, seen from the car, and turning by yaw."""
     c, s = math.cos(pose[2]), math.sin(pose[2])
     return np.array([pose[0] + c * forward - s * left, pose[1] + s * forward + c * left, pose[2] + yaw])
 
@@ -84,6 +87,7 @@ def transform_between(source: np.ndarray, target: np.ndarray) -> np.ndarray:
 
 
 def apply_transform(transform: np.ndarray, poses: np.ndarray) -> np.ndarray:
+    """Move poses (x, y, yaw) by a rigid transform."""
     out = np.array(poses, dtype=float)
     out[..., :2] = out[..., :2] @ rotation(transform[2]).T + transform[:2]
     out[..., 2] += transform[2]
@@ -188,6 +192,7 @@ def smooth(values: np.ndarray, half: int, *, closed: bool) -> np.ndarray:
 
 
 def tangents(xy: np.ndarray, *, closed: bool) -> np.ndarray:
+    """Direction (unit vectors) of a polyline at each point."""
     if closed:
         step = np.roll(xy, -1, axis=0) - np.roll(xy, 1, axis=0)
     else:

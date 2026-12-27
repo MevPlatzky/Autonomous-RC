@@ -88,6 +88,7 @@ def load_run_live() -> ModuleType:
 
 
 def default_config_path(root: Path = REPO_ROOT) -> Path:
+    """The first file of DEFAULT_CONFIGS that exists."""
     return next((root / n for n in DEFAULT_CONFIGS if (root / n).is_file()), root / DEFAULT_CONFIGS[-1])
 
 
@@ -106,6 +107,8 @@ def surface_dict(surface: SurfaceInfo | None) -> dict[str, Any] | None:
 
 @dataclass(frozen=True)
 class SessionOptions:
+    """What the user chose before a drive."""
+
     mode: str  # "sim" | "real"
     track: str = ""
     direction: str = "cw"

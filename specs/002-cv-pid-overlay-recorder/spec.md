@@ -4,7 +4,7 @@
 
 **Created**: 2026-12-24
 
-**Status**: Draft
+**Status**: Implemented. This is the original plan; the current requirements are in [docs/SRS.md](../../docs/SRS.md).
 
 **Input**: User description: "Phase 2 (CV Lane Perception, PID Controller, Overlay & Race Recorder): Incorporate verified Phase 1 constraints (no horizontal mirroring, 70x100 cm tight tracks plus larger mat track, 1280x720 ~25.3 FPS camera with bottom 40-45% road and wide-angle barrel distortion, throttle deadzone min_effective_byte and safe effective upper cap in config.yaml, provisional unmeasured 100mAh battery estimates) and build real-time track-color-agnostic dashed centerline perception (>= 25 FPS on CPU, early downscaling to 320-480 px width, lower 40-45% ROI, gap bridging and temporal smoothing), closed-loop PID steering (wheel 0-100 where 50=straight) with adaptive cornering speed (no reverse), real-time visual overlay (yellow centerline, lookahead point, wheel/speed gauges, FPS), non-blocking asynchronous RaceRecorder saving synchronized original.mp4, overlay.mp4, and telemetry.csv (time,frame,wheel,speed), and scripts/run_video_pipeline.py running via VideoFileBackend on reference videos and sample.mp4."
 

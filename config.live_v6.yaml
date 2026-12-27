@@ -1,4 +1,4 @@
-# Live profile v6: faster and calmer than config.live_v5.yaml. NOT yet driven on the real car.
+# Live profile v6: faster and calmer than config.live_v5.yaml. The default: results are in docs/records.md.
 #
 # Eight real runs of 27 December 2026 (v3 and v5) showed: about 0.11-0.16 m/s on average, throttle stuck near
 # byte 149, and a wheel swinging from lock to lock. What changed against v5:

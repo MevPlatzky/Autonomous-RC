@@ -14,7 +14,7 @@ Comparison of candidate FPV RC simulation platforms against Ex4 constraints (`70
 We select the **Custom Python + OpenCV + NumPy 3D Perspective Simulator** (`src/autonomous_rc/simulation/`). It models the verified Phase 1 camera geometry (no horizontal mirror, bottom 40–45% road view, optional wide-angle barrel distortion, `~25.3 FPS`), real hardware imperfections (asymmetric steering, throttle deadzone `min_effective_byte`, command latency, frame drops), and deterministic domain randomization — while running entirely in-process on Windows CPU fast enough for headless benchmarking and automated PID tuning with zero code changes to `AutonomousPipeline`.
 
 ## What the Choice Delivered (27 December 2026)
-- **Real boards:** the simulator drives on straightened photos of the four course boards (`sim_tracks.yaml`). The photos are not in the repository; without them the built-in synthetic dark track is available.
+- **Real boards:** the simulator drives on straightened photos of our four boards (`tracks/`, listed in `sim_tracks.yaml`), and on a built-in synthetic dark track.
 - **Speed:** a 60 s benchmark run takes about 13 to 50 s on the laptop with three runs in parallel (1.2 to 4.8 times real time).
 - **Match with the real car:** version 6 drove about 5.4 laps on board 4 on the real car and 5.3 in the simulator; on the long white board 5.5 against 6.7. The car model (speed per throttle byte, turning radius, delay, trim) was measured on the real car and refined with films from above.
 - **Used for:** the parameter search, the benchmark ([training_and_benchmark.md](training_and_benchmark.md)), and practising a race in the web page without a car.

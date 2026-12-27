@@ -12,8 +12,8 @@ All results are from 27 December 2026 unless a date is given.
 | Simulator with disturbances, laps per minute | 6.1 | 8.1 |
 
 - **Pass threshold (one lap in under 60 s):** met on the real car with version 6; laps on board 4 took about 11 to 12 s.
-  The car left the lane slightly at the exit of the second hairpin on that board, so "without leaving the lane" is not
-  yet fully met there.
+  Films from above show that in `live_20261227_054727` the car drove all 5 laps there inside the lane. In a second drive,
+  `live_20261227_054949`, it left the lane once for a moment, at the outer line.
 - **Direction:** both versions are tuned for clockwise driving. Counter-clockwise they fail on the pink board.
 
 ## 2. What "training" means here
@@ -113,7 +113,7 @@ shows what each file does; the fair comparison is in section 4.1.
 | 1, white (`_b`) | 5.4 laps, 5 exits | 7.8 laps, 2 exits |
 | long white | 6.0 laps, 0 exits | 9.1 laps, 0 exits |
 
-The car turns less sharply to the left (radius about 14 cm) than to the right (about 10 cm), and counter-clockwise the
+The car turns less sharply to the left (radius 15 to 16 cm) than to the right (about 10 cm), and counter-clockwise the
 tight hairpins are left turns.
 
 ### 4.1 With disturbances
@@ -189,13 +189,13 @@ three runs and 12 in the fourth.
 ## 6. Limits of these numbers
 
 - The simulator is a model. It has no wheel slip and no uneven floor, and our throttle curve above byte 160 is estimated.
-- The turning radius differed between real runs (left 13 to 15 cm, right 9 to 10 cm), which is why the disturbance test exists.
-- Version 7 has two real drives. The first (`live_20261227_113401`, a new pink board, limit 45 %): 6 laps counted in 60 s, laps of 7.7 to 8.0 s
+- The turning radius differed between real runs (left 13 to 16 cm, right 9 to 10 cm), which is why the disturbance test exists.
+- The first two real drives of version 7, both on the simple pink board; later ones are in [records.md](records.md). The first (`live_20261227_113401`, a new pink board, limit 45 %): 6 laps counted in 60 s, laps of 7.7 to 8.0 s
   after the first, and the lane left twice in the turn after the left straight. The line left the picture and the wheel jumped from
   full right to full left. Now the last clearly seen turn is kept for 0.25 s (`coast_hold_turn`) and delay compensation cannot steer
   away from a far line (`delay_comp_keep_error`). Simulator, a copy of that board, 24 runs of 15 s with the view blurred for 2 to 4
   frames in turns: runs without leaving the lane went from 7 to 20 at 55 %, and from 1 to 16 at 100 %. With the fix the
   second drive (`live_20261227_122213`, same board and limit) made 7 laps in 60 s, 7.5 to 8.3 s each, without losing the lane and
-  without such a jump from right to left. Once, at 38.5 s, it turned in late and touched the outer line. Higher limits have not been driven yet.
+  without such a jump from right to left. Once, at 38.5 s, it turned in late and touched the outer line. The highest limit driven so far is 60 %.
 - On board 1 the wheels cross the inner line in every version we tried.
 - Using the learned track map to plan the speed was tested as well and saved no time: the camera already brakes in time.

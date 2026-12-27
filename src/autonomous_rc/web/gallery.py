@@ -86,6 +86,8 @@ class _Follower:
 
 
 class Gallery:
+    """Recorded runs for the browser: list, details and pictures."""
+
     def __init__(self, runs_dir: Path, driving: Callable[[], bool] = lambda: False) -> None:
         self._dir = runs_dir
         self._driving = driving

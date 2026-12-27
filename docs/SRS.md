@@ -46,11 +46,11 @@ Given a live FPV video stream from a mini Wi-Fi RC car, autonomously compute nor
 - **FR-102 (Phase 2 — Mandatory 3-Artifact Race Recorder — Implemented)**: Dual-mode background-threaded `RaceRecorder` (`src/autonomous_rc/recording/race_recorder.py`: `offline_lossless` with 1:1 count parity and `live_drop_oldest` non-blocking) producing `original.mp4`, `overlay.mp4`, and `telemetry.csv` (`time,frame,wheel,speed`), plus CLI runner `scripts/run_video_pipeline.py`.
 
 ### 2.3 Phases 3–5 — Simulator, Tuning, Web Page and Real-Car Driving (Implemented)
-- **FR-103 (FPV Simulator)**: Camera-calibrated FPV simulator (`src/autonomous_rc/simulation/`) connected through `SimulatorBackend`. It drives on photos of the four real boards and gives the algorithm only the picture; position, laps and exits go to the report. The photos are course material and are not in the repository.
+- **FR-103 (FPV Simulator)**: Camera-calibrated FPV simulator (`src/autonomous_rc/simulation/`) connected through `SimulatorBackend`. It drives on photos of the four real boards and gives the algorithm only the picture; position, laps and exits go to the report. The photos are in `tracks/`.
 - **FR-104 (Automated Tuner & Benchmarks)**: Repeatable parameter search in simulation (`scripts/tune_simulator.py`) writing the best values to a new config file, and a 60 s benchmark (`scripts/run_simulator.py`) reporting laps, lap times, exits, distance from the lane centre and latency. See `docs/training_and_benchmark.md`.
 - **FR-105 (KISS Smartphone Web App)**: Web page for PC and phone (`scripts/run_web.py`) with START, ESTOP, choice of simulator, real car or recordings, live wheel and speed, FPS and battery estimate in the advanced panel, a switch between the plain picture and the picture with marks, speed limit, driving version, and recording on or off. *Deviations:* the board colour is detected automatically, so there are no calibration controls; manual driving is available only in `scripts/hardware_smoke_test.py`.
 - **FR-106 (Autonomous Real-Car Driving)**: Drive the real car with the same detector and controller as in the simulator, from the web page or `scripts/run_live.py`. Every session starts paused; the car pauses when the lane is lost.
-- **FR-107 (Laps)**: Count laps and lap times. The simulator uses its own position; on the real car the camera recognises the starting place after a full turn (`src/autonomous_rc/mapping/lap_counter.py`), with a manual `LAP` button as backup. *Status:* checked on two recordings against films from above, not yet in a live drive.
+- **FR-107 (Laps)**: Count laps and lap times. The simulator uses its own position; on the real car the camera recognises the starting place after a full turn (`src/autonomous_rc/mapping/lap_counter.py`), with a manual `LAP` button as backup. *Status:* used in live drives; compared with films from above, the lap times agree within about 0.3 s.
 - **FR-108 (Track Map)**: Learn the track in the first lap and draw a mini-map. By default the map never influences the driving.
 - **FR-109 (Run Analysis)**: `scripts/analyze_run.py` reports stalls, lost lanes, zigzag and the critical moments of a recorded run.
 
@@ -124,7 +124,7 @@ Verified media inspected under `reference/images/`, `reference/videos/`, and `ru
 ## 5. Constraints, Assumptions & Verification Strategy
 
 - **Runtime**: Python `>= 3.10` (verified on Python `3.13` on Windows 11), CPU only.
-- **Known limits**: Tuned for clockwise driving; counter-clockwise the car fails on the pink board. On board 4 version 6 left the lane slightly at one hairpin exit. Battery thresholds are unmeasured estimates.
+- **Known limits**: Tuned for clockwise driving; counter-clockwise the car fails on the pink board. On board 4 version 6 drove 5 laps inside the lane, but in another drive it left the lane once for a moment. Battery thresholds are unmeasured estimates.
 - **Dependencies**: `opencv-python`, `numpy`, `PyYAML`, `pytest`.
 - **Four-Layer QA Gates** (details and results in `docs/testing_strategy.md`):
   1. *Hardware Smoke Test* (`scripts/hardware_smoke_test.py`) — Forward, Backward, Left, Right, E-stop, live FPV, battery status, clip profiling.
