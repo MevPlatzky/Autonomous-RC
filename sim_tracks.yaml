@@ -1,7 +1,7 @@
-# Real rectified poster-board track manifest for the Phase 3 FPV simulator.
+# The boards of the simulator: photos of the real poster boards, straightened with their corners.
 # Edit 'corners' ([TL, TR, BR, BL] in source image pixels) or 'start_pose'
 # ({x_m, y_m, yaw_deg} in board meters: origin bottom-left, +X right, +Y up) if needed.
-# Binary images stay under reference/images/ and cached previews under runs/sim_tracks/ (gitignored).
+# The photos are in tracks/; cached previews go to runs/sim_tracks/ (gitignored).
 
 aliases:
   white_board: "white_70x100_a"
@@ -13,7 +13,7 @@ aliases:
 
 tracks:
   pink_70x100:
-    image_path: "reference/images/1.jpeg"
+    image_path: "tracks/board_4_pink.jpeg"
     width_cm: 70.0
     height_cm: 100.0
     profile: "pink_board_black_dash"
@@ -24,7 +24,7 @@ tracks:
     synthetic: false
 
   white_70x100_a:
-    image_path: "reference/images/2.jpeg"
+    image_path: "tracks/board_2_white.jpeg"
     width_cm: 70.0
     height_cm: 100.0
     profile: "white_board_black_dash"
@@ -35,7 +35,7 @@ tracks:
     synthetic: false
 
   white_70x100_b:
-    image_path: "reference/images/7.jpeg"
+    image_path: "tracks/board_1_white.jpeg"
     width_cm: 70.0
     height_cm: 100.0
     profile: "white_board_black_dash"
@@ -46,7 +46,7 @@ tracks:
     synthetic: false
 
   white_45x130:
-    image_path: "reference/images/8.jpeg"
+    image_path: "tracks/long_white.jpeg"
     width_cm: 45.0
     height_cm: 130.0
     profile: "white_board_black_dash"

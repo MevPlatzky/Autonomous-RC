@@ -33,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     src = parser.add_mutually_exclusive_group()
     src.add_argument("--video", type=Path, help="Path to a single .mp4 FPV video file.")
     src.add_argument("--dir", type=Path, help="Directory of .mp4 video files (non-recursive).")
-    src.add_argument("--image", type=Path, help="Still image path (e.g., reference/images/1.jpeg).")
+    src.add_argument("--image", type=Path, help="Still image path (e.g., tracks/board_4_pink.jpeg).")
 
     parser.add_argument(
         "--profile",

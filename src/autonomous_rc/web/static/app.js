@@ -14,7 +14,7 @@ const TRACKS = {
   pink_70x100: ["מסלול 4, ורוד", "70×100 ס״מ"], white_45x130: ["לבן ארוך", "45×130 ס״מ"],
 };
 const STATUS = {
-  connecting: "מתחבר", ready: "מוכן", tracking: "עוקב", holding: "מחזיק פנייה", lost: "אבד קו", waiting: "ממתין לווידאו / שיהוק רשת",
+  connecting: "מתחבר", ready: "מוכן", tracking: "עוקב", holding: "מחזיק פנייה", lost: "אבד קו", waiting: "ממתין לתמונה מהרכב",
   estop: "עצירת חירום", disconnected: "מנותק",
 };
 const ERRORS = {
@@ -23,10 +23,10 @@ const ERRORS = {
   stop_first: "קודם עוצרים את הרכב.", session_active: "כבר יש נסיעה פתוחה.", no_session: "הנסיעה נסגרה.",
   still_closing: "החיבור הקודם עדיין נסגר. נסו שוב בעוד כמה שניות.", busy: "אין תגובה מלולאת הנהיגה. נסו שוב.",
   no_video: "אין כרגע תמונה או קשר לרכב. נסו שוב כשהם חוזרים.",
-  not_connected: "אין חיבור לרכב.", track_missing: "תמונת המסלול חסרה בתיקייה reference/images.",
+  not_connected: "אין חיבור לרכב.", track_missing: "תמונת המסלול חסרה בתיקייה tracks.",
   stale_start: "לחיצת START התיישנה, כי בינתיים נשלחה עצירה. לחצו שוב.", shutting_down: "התוכנה נסגרת.",
   car_is_driving: "אי אפשר לנגן הקלטות בזמן שהרכב האמיתי נוסע.", lap_unavailable: "אפשר לסמן הקפה רק בזמן נסיעה.",
-  bad_config: "הקונפיג הזה לא נמצא במחשב.",
+  bad_config: "קובץ ההגדרות הזה לא נמצא במחשב.",
   bad_extension: "סוג הקובץ לא נתמך. אפשר MP4, MOV, M4V, AVI, MKV או WebM.", empty_file: "הקובץ ריק.",
   file_too_large: "הקובץ גדול מדי. אפשר עד 1GB.", no_run: "ההקלטה לא נמצאה.",
   overhead_exists: "לנסיעה הזאת כבר יש צילום מלמעלה, והוא לא נדרס.", upload_busy: "סרטון אחר עולה עכשיו. נסו שוב כשיסתיים.",
@@ -151,7 +151,7 @@ function chosenConfig() {
   const saved = store.get("rc-config");
   return info.configs.some(c => c.name === saved) ? saved : info.config;
 }
-const CONFIG_NOTES = { 8: "לכל לוח", 7: "הכי מהירה", 6: "מהירה וחלקה", 5: "פנייה מאוחרת" };
+const CONFIG_NOTES = { 7: "הכי מהירה", 6: "מהירה וחלקה", 5: "פנייה מאוחרת" };
 const versionOf = name => /^config\.live_v(\d+)\.yaml$/.exec(name)?.[1];
 function configLabel(name) {
   const version = versionOf(name);
