@@ -99,9 +99,13 @@ class VisualOdometry:
         self._last: np.ndarray | None = None
         self._last_yaw = 0.0  # rad
         self._last_step = 0.0  # camera heights
+        self._least_step = 0.0
         self._turn_noise = _TURN_NOISE
 
-    def step(self, image: np.ndarray) -> VisualMotion:
+    def step(self, image: np.ndarray, *, reversing: bool = False) -> VisualMotion:
+        """Movement since the last picture. Only with `reversing` may `forward` be negative: while the car
+        drives forwards, a step back can only be a wrong reading."""
+        self._least_step = -_MAX_STEP if reversing else 0.0
         gray = working_picture(image)
         last, self._last = self._last, gray
         if last is None or last.shape != gray.shape:
@@ -207,9 +211,9 @@ class VisualOdometry:
             yaw, step = yaw + float(change[0]), step + float(change[1])
         miss = np.einsum("nij,nj->ni", grip, np.stack([right, down], axis=1) - np.stack(self._expected(z, x, yaw, step), axis=1))
         off = np.hypot(miss[:, 0], miss[:, 1])
-        if np.count_nonzero(off < 2.0 * _FLOOR_NOISE) < _MIN_FLOOR_POINTS or not -0.1 < step < _MAX_STEP:
+        if np.count_nonzero(off < 2.0 * _FLOOR_NOISE) < _MIN_FLOOR_POINTS or not self._least_step - 0.1 < step < _MAX_STEP:
             return None
-        return yaw, max(0.0, step)
+        return yaw, max(self._least_step, step)
 
     @staticmethod
     def _grip(picture: np.ndarray, points: np.ndarray) -> np.ndarray:

@@ -237,7 +237,7 @@ class RaceRecorder:
                 time=max(0.0, float(packet.timestamp)),
                 frame=int(packet.frame_idx),
                 wheel=safe_cmd.wheel,
-                speed=safe_cmd.speed,
+                speed=safe_cmd.signed_speed,  # negative only while a manoeuvre drives backwards
             ),
         )
 

@@ -65,6 +65,10 @@ class ThrottleConfig:
     # Shared by the simulator and the car model in the controller. Empty = one straight line through
     # simulation.max_speed_mps / control.plant_speed_mps, as in the configs up to live_v3.
     speed_curve: tuple[tuple[float, float], ...] = ()
+    # Driving backwards. Off by default: a reverse command then stops the car instead.
+    allow_reverse: bool = False
+    reverse_min_byte: int = 118  # slowest byte that should roll backwards (mirror of 138, not measured)
+    reverse_max_byte: int = 92  # fastest one used; a course mate backs up with it on the same car model
 
 
 @dataclass(frozen=True)
@@ -303,6 +307,10 @@ class SimulationConfig:
     # reaches the bend before the body does, so steering at the right moment for the camera is too early.
     camera_forward_m: float = 0.0
     body_width_m: float = 0.034  # tyre to tyre; only for counting wheels over a lane line
+    # Backwards: speed compared with forwards at the mirrored byte, and the time constant while the motor
+    # brakes the rolling car. From a course mate's 41 brakings on the same model; not measured on ours yet.
+    reverse_speed_share: float = 0.55
+    reverse_brake_tau_s: float = 0.20
 
     @property
     def max_episode_time_s(self) -> float:
@@ -599,6 +607,11 @@ def _parse_throttle(raw: dict[str, Any]) -> ThrottleConfig:
             raise ValueError(f"'throttle' {label} ({candidate}) must remain in range 0..255")
 
     invert = _require_bool(sec, "invert", "throttle")
+    allow_reverse = _optional_bool(sec, "allow_reverse", "throttle", ThrottleConfig.allow_reverse)
+    rev_min = _require_int(sec, "reverse_min_byte", "throttle") if "reverse_min_byte" in sec else ThrottleConfig.reverse_min_byte
+    rev_max = _require_int(sec, "reverse_max_byte", "throttle") if "reverse_max_byte" in sec else ThrottleConfig.reverse_max_byte
+    if allow_reverse and not (0 <= rev_max <= rev_min < stop_byte):
+        raise ValueError("'throttle' must satisfy 0 <= reverse_max_byte <= reverse_min_byte < stop_byte")
     return ThrottleConfig(
         stop_byte=stop_byte,
         min_effective_byte=min_eff,
@@ -606,6 +619,9 @@ def _parse_throttle(raw: dict[str, Any]) -> ThrottleConfig:
         reverse_test_offset=rev_off,
         invert=invert,
         speed_curve=_parse_speed_curve(sec, min_eff, max_eff),
+        allow_reverse=allow_reverse,
+        reverse_min_byte=rev_min,
+        reverse_max_byte=rev_max,
     )
 
 
@@ -1295,6 +1311,13 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
     if not (0.0 <= body_width_m <= 0.3):
         raise ValueError("'simulation.body_width_m' must be in range [0, 0.3]")
 
+    reverse_speed_share = _float("reverse_speed_share", defaults.reverse_speed_share)
+    if not (0.0 < reverse_speed_share <= 2.0):
+        raise ValueError("'simulation.reverse_speed_share' must be in range (0, 2]")
+    reverse_brake_tau_s = _float("reverse_brake_tau_s", defaults.reverse_brake_tau_s)
+    if not (0.0 <= reverse_brake_tau_s <= 5.0):
+        raise ValueError("'simulation.reverse_brake_tau_s' must be in range [0, 5]")
+
     return SimulationConfig(
         default_track=default_track,
         tracks_manifest=tracks_manifest,
@@ -1329,6 +1352,8 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
         steer_center_error_pct=steer_center_error_pct,
         camera_forward_m=camera_forward_m,
         body_width_m=body_width_m,
+        reverse_speed_share=reverse_speed_share,
+        reverse_brake_tau_s=reverse_brake_tau_s,
     )
 
 

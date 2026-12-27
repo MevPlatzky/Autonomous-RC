@@ -91,6 +91,21 @@ class BicycleCarPhysics:
         v = frac * self._sim.max_speed_mps
         return max(0.0, min(self._sim.max_speed_mps * 1.25, v))
 
+    def _map_reverse_mps(self, speed_pct: float) -> float:
+        """Speed backwards (>= 0) for a reverse percentage, mirroring protocol.map_reverse()."""
+        cfg = self._throttle
+        pct = max(0.0, min(100.0, float(speed_pct)))
+        if pct <= 0.0 or not cfg.allow_reverse:
+            return 0.0
+        slow, fast = cfg.stop_byte - cfg.reverse_min_byte, cfg.stop_byte - cfg.reverse_max_byte
+        mirrored = cfg.stop_byte + slow + pct / 100.0 * (fast - slow)
+        if cfg.speed_curve:
+            forwards = interpolate(cfg.speed_curve, mirrored)
+        else:
+            span = max(1, self._sim.ref_throttle_byte - cfg.min_effective_byte)
+            forwards = max(0.0, mirrored - cfg.min_effective_byte) / span * self._sim.max_speed_mps
+        return self._sim.reverse_speed_share * forwards
+
     def _map_steer_rad(self, wheel_pct: float) -> float:
         """Map canonical wheel [0, 100] -> raw byte around center_byte -> physical angle (rad)."""
         cfg = self._steer
@@ -124,13 +139,18 @@ class BicycleCarPhysics:
         steer_tau = self._sim.steer_response_tau_s
         steer_rad = self._state.steer_rad + (dt_s / (steer_tau + dt_s)) * (target_steer - self._state.steer_rad)
 
-        target_v = self._map_speed_mps(effective.speed)
+        backwards = effective.reverse and self._throttle.allow_reverse and effective.speed > 0.0
+        target_v = self._map_reverse_mps(effective.speed) if backwards else 0.0 if effective.reverse else self._map_speed_mps(effective.speed)
         if target_v > 0.0:  # rolling friction, plus tyre scrub that grows with the steering angle
             full = self._sim.right_max_steer_deg if steer_rad < 0.0 else self._sim.left_max_steer_deg
             lock = abs(steer_rad) / math.radians(full)
             target_v = max(0.0, target_v - self._sim.static_drag_mps - lock * self._sim.steer_drag_mps)
 
         tau = self._sim.throttle_response_tau_s
+        if backwards:
+            target_v = -target_v
+            if self._state.speed_mps > 0.0:  # the motor brakes the rolling car first
+                tau = self._sim.reverse_brake_tau_s
         if tau <= 1e-6:
             v = target_v
         else:

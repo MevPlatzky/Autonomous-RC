@@ -100,11 +100,27 @@ class UdpCommandClient:
         offset = min_off + (clamped / 100.0) * (max_off - min_off)
         return _clamp_int(int(round(cfg.stop_byte + sign * offset)), 0, 255)
 
+    def map_reverse(self, speed: float) -> int:
+        """Map [0, 100] to a reverse byte. The stop byte unless throttle.allow_reverse is set."""
+        cfg = self._config.throttle
+        clamped = max(0.0, min(100.0, float(speed)))
+        if clamped == 0.0 or not cfg.allow_reverse:
+            return cfg.stop_byte
+        slow, fast = cfg.stop_byte - cfg.reverse_min_byte, cfg.stop_byte - cfg.reverse_max_byte
+        sign = -1 if cfg.invert else 1
+        return _clamp_int(int(round(cfg.stop_byte - sign * (slow + clamped / 100.0 * (fast - slow)))), 0, 255)
+
     def map_reverse_smoke_test(self) -> int:
         """Return the configured gentle reverse byte for manual smoke testing only."""
         cfg = self._config.throttle
         sign = -1 if cfg.invert else 1
         return _clamp_int(int(round(cfg.stop_byte - sign * cfg.reverse_test_offset)), 0, 255)
+
+    def encode(self, command: ControlCommand) -> RawDriveCommand:
+        """The bytes of a command. Everything that sends must use this, so that reverse is never read as forward."""
+        safe = command.clamped()
+        throttle = self.map_reverse(safe.speed) if safe.reverse else self.map_throttle(safe.speed)
+        return RawDriveCommand(steering=self.map_steering(safe.wheel), throttle=throttle)
 
     def build_packet(self, steering: int, throttle: int) -> bytes:
         """Build a 16-byte UDP control packet with recomputed XOR checksum."""
@@ -128,11 +144,7 @@ class UdpCommandClient:
 
     def send_command(self, command: ControlCommand) -> tuple[RawDriveCommand, bytes]:
         """Clamp, map, and transmit a canonical ControlCommand."""
-        safe = command.clamped()
-        raw = RawDriveCommand(
-            steering=self.map_steering(safe.wheel),
-            throttle=self.map_throttle(safe.speed),
-        )
+        raw = self.encode(command)
         payload = self.send_raw(raw.steering, raw.throttle)
         return raw, payload
 

@@ -27,11 +27,18 @@ class ControlCommand:
     """Canonical normalized driving command.
 
     wheel: [0.0, 100.0] where 50.0 = straight, < 50.0 = left, > 50.0 = right.
-    speed: [0.0, 100.0] where 0.0 = stop, 100.0 = max configured forward speed.
+    speed: [0.0, 100.0] where 0.0 = stop, 100.0 = max configured speed.
+    reverse: the speed is meant backwards. Lane keeping never sets it; only manoeuvres such as parking do.
     """
 
     wheel: float = 50.0
     speed: float = 0.0
+    reverse: bool = False
+
+    @property
+    def signed_speed(self) -> float:
+        """Speed percent, negative when driving backwards."""
+        return -self.speed if self.reverse else self.speed
 
     def clamped(self) -> ControlCommand:
         """Return a copy bounded to [0.0, 100.0], rejecting non-finite numbers."""
@@ -44,6 +51,7 @@ class ControlCommand:
         return ControlCommand(
             wheel=max(0.0, min(100.0, wheel_f)),
             speed=max(0.0, min(100.0, speed_f)),
+            reverse=self.reverse,
         )
 
     @classmethod

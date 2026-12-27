@@ -344,12 +344,7 @@ class PhysicalCarBackend(CarBackend):
 
         A send failure does not raise: see stall_cause, then is_faulted / fault_reason.
         """
-        safe = command.clamped()
-        raw = RawDriveCommand(
-            steering=self._udp.map_steering(safe.wheel),
-            throttle=self._udp.map_throttle(safe.speed),
-        )
-        self._send_if_armed(safe, raw)
+        self._send_if_armed(command.clamped(), self._udp.encode(command))
 
     def _send_if_armed(self, command: ControlCommand, raw: RawDriveCommand) -> None:
         self._update_stall()

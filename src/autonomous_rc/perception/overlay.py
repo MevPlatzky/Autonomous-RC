@@ -120,7 +120,7 @@ class OverlayRenderer:
         put_text(strip, profile_name, (pad, bottom), small, DIM)
 
         bar_w, y1, y2 = round(0.2 * w), round(0.62 * h), round(0.84 * h)
-        for x, name, value in ((round(0.3 * w), "WHEEL", command.wheel), (round(0.56 * w), "SPEED", command.speed)):
+        for x, name, value in ((round(0.3 * w), "WHEEL", command.wheel), (round(0.56 * w), "REVERSE" if command.reverse else "SPEED", command.speed)):
             put_text(strip, name, (x, top), small, DIM)
             number = f"{value:.0f}%"
             put_text(strip, number, (x + bar_w - text_width(number, big, bold=True), top), big, INK, bold=True)
