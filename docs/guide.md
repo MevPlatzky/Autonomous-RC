@@ -130,9 +130,9 @@ Open the printed `PC` address, or the `Phone` address from a phone on the same W
 
 | Config | Turns / straights, highest byte | What it is | Real car |
 |---|---|---|---|
-| `config.live_v8.yaml` | 157, falls to 152 in hairpins / 160 | **One setting for every board**, also an unknown one: v7 that slows down by itself when a turn is long. Leave the slider at 100 %. **Clockwise only** | not driven yet. Simulator, 9 boards, no disturbances: stayed in the lane on 8 (v7 7, v6 4) |
+| `config.live_v8.yaml` | 157, falls to 152 in hairpins / 160 | experimental, **not recommended for a race**: v7 that slows down by itself when a turn is long, meant as one setting for every board. Leave the slider at 100 %. **Clockwise only** | 27 Dec 2026: 6 laps in 60 s on the long white board, best lap 8.5 s. Left two new 70 x 100 cm boards in tight left turns, after 12 s and 9 s |
 | `config.live_v7.yaml` | 157 / 164 | v6 with a detector that keeps up with higher speed; braking by the distance it sees. **Clockwise only.** Raise the slider in steps: 45 %, 55 %, 100 % | twice at 45 %: first 6 laps and left the lane twice; after the fix 7 laps in 60 s, touched the outer line once. Long white board at 60 %: 6.8 laps, stayed in the lane. Pink board 4 at 45 %: 5.8 laps, but crossed the outer line three times after a hairpin, so use v6 there |
-| `config.live_v6.yaml` (default) | 152 / 160 | calm steering that looks 20 cm ahead; full speed from 60 % on the slider | four full runs, 27 Dec 2026 |
+| `config.live_v6.yaml` (default) | 152 / 160 | calm steering that looks 20 cm ahead; full speed from 60 % on the slider | **recommended.** Six full runs, 27 Dec 2026, among them 5 laps in 60 s on pink board 4 and 6 on a simpler pink board. In another room it lost the line in all three runs; the cause is not known (stronger lamps, other boards and a tilted camera at the same time) |
 | `config.live_v5.yaml` | 149 / 149 | v3 with later turn-in, because v3 cut over the inner line at both hairpins | three runs of 50 to 60 s, 27 Dec 2026 |
 | `config.live_v4.yaml` | 149 / 175 | v3 with more throttle on straights | not driven |
 | `config.live_v3.yaml` | 149 / 149 | wide turn entry, early braking | three full runs and shorter ones |
