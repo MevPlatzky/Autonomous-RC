@@ -75,6 +75,33 @@ class ViewFrame:
     track_map: dict[str, Any] | None = None  # TrackMapper.snapshot(), for the mini-map
 
 
+def marks(frame: ViewFrame, known_map: int | None = None) -> dict[str, Any]:
+    """Everything the browser draws over the picture, in pixels of the original frame.
+
+    known_map: revision of the map lines the browser already has; they are left out then.
+    """
+    lane, h, w = frame.lane, *frame.packet.image.shape[:2]
+
+    def line(points: Any) -> list[list[int]]:
+        return [[int(x), int(y)] for x, y in points]
+
+    data: dict[str, Any] = {
+        "size": [w, h],
+        "lane": lane.status.value,
+        "left": line(lane.left_border_points),
+        "right": line(lane.right_border_points),
+        "center": line(lane.centerline_points) if lane.valid else [],
+        "look": line([lane.lookahead_point]) if lane.valid and lane.lookahead_point is not None else [],
+        "preview": line([lane.preview_point]) if lane.valid and lane.preview_point is not None else [],
+    }
+    if frame.track_map is not None:
+        shown = ("rev", "state", "pose", "closed")
+        if frame.track_map["rev"] != known_map:
+            shown += ("left", "right", "line")
+        data["map"] = {key: frame.track_map[key] for key in shown}
+    return data
+
+
 class ViewPublisher:
     """Latest-frame JPEG hub plus the optional three-artifact recorder."""
 
@@ -88,6 +115,7 @@ class ViewPublisher:
         self._latest: ViewFrame | None = None
         self._viewers = dict.fromkeys(VIEWS, 0)
         self._jpeg: dict[str, tuple[int, bytes]] = {}
+        self._jpeg_frame: ViewFrame | None = None  # what the pictures in _jpeg show
         self._wake = False
         self._closed = False
         self._last_encode = 0.0
@@ -160,6 +188,15 @@ class ViewPublisher:
             item = self._jpeg.get(view)
             return item if item is not None and item[0] > last_seq else None
 
+    def next_marked(self, last_seq: int, timeout: float) -> tuple[int, bytes, ViewFrame] | None:
+        """As next_jpeg("raw"), with the frame it shows, for a browser that draws the marks itself."""
+        item = self.next_jpeg("raw", last_seq, timeout)
+        with self._cond:
+            current = self._jpeg.get("raw")
+            if item is None or current is None or self._jpeg_frame is None:
+                return None
+            return (*current, self._jpeg_frame)
+
     @property
     def closed(self) -> bool:
         return self._closed
@@ -222,6 +259,7 @@ class ViewPublisher:
             seq += 1
             with self._cond:
                 self._jpeg = {v: (seq, data) for v, data in jpegs.items()}
+                self._jpeg_frame = shown
                 self._cond.notify_all()
 
     def _render(self, frame: ViewFrame) -> np.ndarray:

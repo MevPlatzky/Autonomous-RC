@@ -68,6 +68,19 @@ window.addEventListener("hashchange", go);
 
 async function getInfo() { return info || (info = await api("/api/info")); }
 
+// Wheels and dust are placed on the pixels of the photo that belongs to this page, so another photo gets none.
+const HERO_RATIO = 1344 / 756;
+$("heroPic").addEventListener("load", () => {
+  $("heroScene").hidden = false;
+  if (Math.abs($("heroPic").naturalWidth / $("heroPic").naturalHeight - HERO_RATIO) > 0.01) $("heroScene").classList.add("still");
+});
+if ($("heroPic").complete && $("heroPic").naturalWidth) $("heroPic").dispatchEvent(new Event("load"));
+{
+  const puff = (x, y, size, delay, far) => `<circle class="puff${far ? " far" : ""}" cx="${x}" cy="${y}" r="${size}" fill="url(#puff)" style="animation-delay:-${delay}s"/>`;
+  $("dust").innerHTML = Array.from({ length: 9 }, (_, i) => puff(118 + (i * 37) % 60, 500 - (i * 13) % 26, 26 + (i * 7) % 18, (i * 0.31).toFixed(2), true)).join("") +
+    Array.from({ length: 6 }, (_, i) => puff(322 + (i * 29) % 50, 584 - (i * 7) % 16, 18 + (i * 5) % 12, (i * 0.41).toFixed(2), false)).join("");
+}
+
 async function showHome() {
   try {
     const [i, s] = await Promise.all([getInfo(), api("/api/state")]);
@@ -101,8 +114,6 @@ async function showSetup() {
         $("trackList").append(label);
       });
     }
-    fillConfigs($("setupCfg"));
-    $("setupCfg").value = chosenConfig();
   } catch (err) { $("setupErr").textContent = explain(err); }
   syncSetup(true);
 }
@@ -117,8 +128,7 @@ function syncSetup(modeChanged) {
   $("capHint").textContent = (byte ? `עד byte ${byte}. ` : "") + (real ? (cap < least ? `מתחת ל-${least}% הרכב עלול להיתקע בפניות.` : "אפשר להעלות ולהוריד גם בזמן הנסיעה.") : "אפשר להעלות ולהוריד גם בזמן הנסיעה.");
 }
 form.addEventListener("change", e => {
-  if (e.target.id === "setupCfg") store.set("rc-config", e.target.value);
-  syncSetup(e.target.name === "mode" || e.target.id === "setupCfg");  // the speed cap depends on the config
+  syncSetup(e.target.name === "mode");
 });
 $("cap").addEventListener("input", () => syncSetup(false));
 
@@ -145,9 +155,10 @@ function chosenConfig() {
   const saved = store.get("rc-config");
   return info.configs.some(c => c.name === saved) ? saved : info.config;
 }
-const CONFIG_NOTES = { 6: "מהירה וחלקה", 5: "פנייה מאוחרת" };
+const CONFIG_NOTES = { 7: "הכי מהירה", 6: "מהירה וחלקה", 5: "פנייה מאוחרת" };
+const versionOf = name => /^config\.live_v(\d+)\.yaml$/.exec(name)?.[1];
 function configLabel(name) {
-  const version = /^config\.live_v(\d+)\.yaml$/.exec(name)?.[1];
+  const version = versionOf(name);
   const notes = [CONFIG_NOTES[version], name === info.config && "ברירת מחדל", info.configs.find(c => c.name === name)?.experimental && "ניסיונית"].filter(Boolean);
   return (version ? `גרסה ${version}` : name) + (notes.length ? ` – ${notes.join(", ")}` : "");
 }
@@ -181,7 +192,7 @@ form.addEventListener("submit", async e => {
 });
 
 /* ---------------------------------------------------------------- cockpit */
-let state = null, events = null, lastEvent = 0, view = "overlay", localEstop = false, pending = null, launchTimer = 0;
+let state = null, events = null, lastEvent = 0, localEstop = false, pending = null, launchTimer = 0;
 const LEDS = 20, DASHES = 24;
 for (let i = 0; i < LEDS; i++) {
   const led = el("i");
@@ -200,13 +211,42 @@ function toast(text, ms = 3500) {
 async function action(name, extra) {
   try { await api("/api/action", { action: name, ...extra }); return true; } catch (err) { toast(explain(err)); return false; }
 }
+/* A new race starts with a traffic light. It only lives in this page: until green nothing has been sent, so a
+   closed tab, any stop, or a second press simply means that no START ever leaves. */
+const LIGHT_MS = 1000;
+let lightTimer = 0, lightEpoch = 0;
+const counting = () => pending === "lights";
+function startLights() {
+  pending = "lights"; lightEpoch = state.epoch;
+  const step = left => {
+    $("lights").dataset.left = left;
+    text("lightsNum", left ? String(left) : "GO");
+    text("lightsSub", left ? "לחיצה נוספת מבטלת" : "");
+    if (!left) { pending = null; start(); lightTimer = setTimeout(() => { $("lights").hidden = true; }, 700); return; }
+    Sound.light(false);
+    lightTimer = setTimeout(step, LIGHT_MS, left - 1);
+  };
+  $("lights").hidden = false;
+  step(3); render(state);
+}
+function cancelLights() {
+  if (!counting()) return;
+  pending = null;
+  clearTimeout(lightTimer); $("lights").hidden = true;
+  if (state) render(state);
+}
+function pressStart() {
+  // Going on after a pause is not a new race: the car may continue at once.
+  if (state.race.elapsed && !state.race.finished) start(); else startLights();
+}
 function start() {
   if (pending === "start") return;
+  const fresh = !state.race.elapsed || state.race.finished;
   pending = "start";
   // The request leaves first; the sound is decoration and nothing waits for it.
   // epoch: the server refuses this START if any stop was requested after the state we are looking at.
-  action("start", { epoch: state.epoch }).then(ok => { pending = null; if (!ok) Sound.silence(); });
-  Sound.launch();
+  action("start", { epoch: state.epoch }).then(ok => { pending = null; if (!ok) { Sound.silence(); $("lights").hidden = true; } });
+  if (fresh) Sound.launch(); else Sound.light(true);
 }
 function pause() {
   pending = null;
@@ -215,6 +255,7 @@ function pause() {
 }
 function estop() {
   localEstop = true;
+  cancelLights();
   const send = tries => api("/api/estop", {}, { keepalive: true }).then(() => { if (tries < 8 && !state?.dry_run) toast("פקודת העצירה נשלחה. ודאו בעיניים שהרכב עצר."); }, err => {
     if (err.code === "no_session") return;
     toast("פקודת העצירה לא יצאה! ודאו בעיניים שהרכב עצר, ואם לא, כבו אותו ידנית.", 10000);
@@ -224,20 +265,24 @@ function estop() {
   Sound.estop();
   setTimeout(() => { localEstop = false; }, 1500);
 }
-function startPause() { if (running() || pending === "start") pause(); else if (state && state.state === "PAUSED" && state.phase === "open") start(); }
+function startPause() { if (counting()) cancelLights(); else if (running() || pending === "start") pause(); else if (state && state.state === "PAUSED" && state.phase === "open") pressStart(); }
 
 function enterDrive() {
   lastEvent = performance.now();
   if (events) events.close();
   events = new EventSource("/api/events");
+  greeted = false;
   events.onmessage = e => { lastEvent = performance.now(); onState(JSON.parse(e.data)); };
   showVideo();
   document.activeElement?.blur();
 }
 function leaveDrive() {
+  cancelLights(); clearTimeout(lightTimer); $("lights").hidden = true;
+  document.body.classList.remove("driving");
   if (events) events.close();
   events = null;
-  $("live").removeAttribute("src"); $("live").hidden = true;
+  clearTimeout(showVideo.timer);
+  LiveView.close(); $("live").hidden = true;
   Sound.silence();
   // Leaving the cockpit stops the car. A second device that only watched just leaves.
   if (state && (isOwner() || state.phase !== "open")) api("/api/session/close", {}, { keepalive: true }).catch(() => {});
@@ -245,16 +290,15 @@ function leaveDrive() {
   $("adv").hidden = true;
 }
 function showVideo() {
-  const half = state && state.mode === "real" && Math.min(innerWidth, innerHeight) < 500 ? "&half=1" : "";
-  $("live").src = `/stream/live?view=${view}${half}&n=${Date.now()}`;
-}
-$("live").addEventListener("load", () => { $("live").hidden = false; });
-$("live").addEventListener("error", () => {
-  $("live").hidden = true;
   clearTimeout(showVideo.timer);
-  showVideo.timer = setTimeout(() => { if (route === "drive" && state && ["open", "connecting"].includes(state.phase)) showVideo(); }, 700);
-});
+  const half = state && state.mode === "real" && Math.min(innerWidth, innerHeight) < 500 ? "?half=1" : "";
+  LiveView.open(`/stream/drive${half}`, () => { $("live").hidden = false; LiveView.draw(); }, () => {
+    $("live").hidden = true;
+    showVideo.timer = setTimeout(() => { if (route === "drive" && state && ["open", "connecting"].includes(state.phase)) showVideo(); }, 700);
+  });
+}
 
+let greeted = false; // the engine starts once per visit, when the car is there
 function onState(s) {
   const old = state;
   if (route !== "drive") return;
@@ -265,11 +309,23 @@ function onState(s) {
   if (old && old.phase === "open") {
     if (s.status === "lost" && old.status !== "lost" && old.state === "RUNNING") Sound.lost();
     if (s.status === "estop" && old.status !== "estop" && !localEstop) Sound.estop();
-    if (s.race.laps > old.race.laps) Sound.lap();
+    if (s.race.laps > old.race.laps) celebrateLap(s.race);
+    if (s.reason === "finish" && old.reason !== "finish") Sound.finish();
+    if (counting() && (s.epoch !== lightEpoch || s.state !== "PAUSED")) cancelLights(); // someone stopped or started it elsewhere
   }
+  if (counting() && s.phase !== "open") cancelLights();
+  if (!greeted && s.phase === "open") { greeted = true; if (s.state === "PAUSED" && isOwner()) Sound.engine(); }
   render(s);
 }
 const text = (id, value) => { const n = $(id); if (n.textContent !== value) n.textContent = value; };
+
+function celebrateLap(race) {
+  const times = race.lap_times, best = times.length > 1 && times.at(-1) <= Math.min(...times);
+  Sound.lap(best);
+  const box = $("laps").parentElement;
+  box.classList.remove("pop", "best"); void box.offsetWidth; // restart the animation
+  box.classList.add("pop"); box.classList.toggle("best", best);
+}
 
 function arc(steer, offset) {
   const steps = 14, len = 60, turn = steer / 100 * 1.25;
@@ -283,10 +339,13 @@ function arc(steer, offset) {
 }
 function render(s) {
   const real = s.mode === "real", isRunning = ACTIVE.includes(s.state) && s.phase === "open", race = s.race;
+  document.body.classList.toggle("driving", isRunning);
   $("status").dataset.s = s.status;
   text("statusText", (s.reconnecting ? "מתחבר מחדש…" : STATUS[s.status] || s.status) + (s.adv.record_error ? ", ההקלטה נכשלה" : ""));
   $("dryChip").hidden = !s.dry_run;
   text("trackChip", real ? "רכב אמיתי" : `${(TRACKS[s.track] || [s.track]).join(" ")}, ${s.direction.toUpperCase()}`);
+  const version = versionOf(s.adv.config);
+  text("verChip", version ? `גרסה ${version}` : s.adv.config);
   $("recChip").hidden = !s.recording;
   $("link").className = `chip link ${s.phase === "open" && s.state !== "FAULT" ? "ok" : "bad"}`;
   text("fps", `${Math.round(s.fps)} FPS`);
@@ -312,15 +371,18 @@ function render(s) {
   const measured = race.progress !== null, dashes = $("dashes");
   if (dashes.dataset.m !== String(measured)) {
     dashes.dataset.m = measured; dashes.classList.toggle("off", !measured);
-    dashes.replaceChildren(...(measured ? Array.from({ length: DASHES }, () => el("i")) : [el("bdi", { textContent: "הקפות: סימון ידני" })]));
+    dashes.replaceChildren(...(measured ? Array.from({ length: DASHES }, () => el("i")) : [el("span", { id: "lapHow" })]));
   }
+  if (!measured) text("lapHow", s.adv.map ? "ההקפות נספרות מהמצלמה" : "המפה כבויה: סימון הקפות ידני");
   if (measured) [...dashes.children].forEach((n, i) => { n.className = i < Math.floor(race.progress * DASHES) ? "on" : ""; });
   text("lapNow", race.elapsed ? `הקפה ${race.lap_elapsed.toFixed(1)}` : "");
+  const best = Math.min(...race.lap_times);
   text("lapLast", race.lap_times.length ? `אחרונה ${race.lap_times.at(-1).toFixed(1)}` : "");
+  text("lapBest", race.lap_times.length ? `שיא ${best.toFixed(1)}` : "");
   $("lapBtn").hidden = !real; $("lapBtn").disabled = s.state !== "RUNNING";
   $("newRace").hidden = isRunning || s.state !== "PAUSED" || s.phase !== "open" || !race.elapsed;
 
-  $("startBtn").firstElementChild.textContent = isRunning ? "PAUSE" : "START";
+  $("startBtn").firstElementChild.textContent = isRunning ? "PAUSE" : counting() ? "ביטול" : "START";
   $("startBtn").disabled = !(s.phase === "open" && (isRunning || s.state === "PAUSED"));
   $("startBtn").classList.toggle("go", !isRunning);
   veil(s);
@@ -335,7 +397,15 @@ let veilAction = null, veilKey = "";
 function veil(s) {
   const real = s.mode === "real", laps = s.race.laps;
   const lapWord = laps === 1 ? "הקפה אחת" : `${laps} הקפות`;
-  let main = "", sub = "", button = "START", act = start;
+  let main = "", sub = "", button = "START", act = startPause;
+  $("flag").hidden = !(s.reason === "finish" && s.state === "PAUSED" && s.phase === "open") || counting();
+  $("lapCards").hidden = $("flag").hidden || !s.race.lap_times.length;
+  if (!$("lapCards").hidden && $("lapCards").childElementCount !== s.race.lap_times.length) {
+    const best = Math.min(...s.race.lap_times);
+    $("lapCards").replaceChildren(...s.race.lap_times.map((t, i) => el("li", { className: t === best ? "best" : "", style: `--i:${i}` },
+      el("small", { textContent: i + 1 }), el("b", { className: "num", textContent: t.toFixed(1) }))));
+  } else if ($("lapCards").hidden) $("lapCards").replaceChildren();
+  if (counting()) { veilKey = ""; $("veil").hidden = true; return; }
   if (s.reconnecting) {
     [main, button] = ["מתחבר מחדש…", ""];
   } else if (s.phase === "connecting") {
@@ -410,7 +480,7 @@ async function showConfigs() {
 }
 function syncConfig(s) {
   const sel = $("cfgSel");
-  sel.disabled = reopening || s.phase === "connecting" || ACTIVE.includes(s.state) || !isOwner();
+  sel.disabled = reopening || counting() || s.phase === "connecting" || ACTIVE.includes(s.state) || !isOwner();
   if (!info || reopening) return;
   if (sel.value !== s.adv.config) sel.value = s.adv.config;
   text("cfgNow", configLabel(s.adv.config));
@@ -418,7 +488,7 @@ function syncConfig(s) {
 $("cfgSel").addEventListener("change", async () => {
   const name = $("cfgSel").value, s = state;
   $("cfgSel").blur();
-  if (!s || running() || pending === "start" || !isOwner()) { if (s) syncConfig(s); return; }
+  if (!s || running() || pending || !isOwner()) { if (s) syncConfig(s); return; }
   const before = store.get("rc-config");
   store.set("rc-config", name);
   const ok = await reopen({
@@ -460,9 +530,10 @@ onClick("lapBtn", () => action("lap"));
 onClick("newRace", () => action("new_race"));
 $("estopBtn").addEventListener("pointerdown", e => { e.preventDefault(); estop(); }); // on touch, not on release
 $("estopBtn").addEventListener("click", e => { if (e.detail === 0) estop(); }); // keyboard / assistive tech
-onClick("viewBtn", () => { view = view === "overlay" ? "raw" : "overlay"; $("viewBtn").setAttribute("aria-pressed", view === "overlay"); text("viewBtn", view === "overlay" ? "סימונים" : "בלי סימונים"); showVideo(); });
-function syncMute() { text("muteBtn", Sound.muted ? "UNMUTE" : "MUTE"); $("muteBtn").setAttribute("aria-pressed", Sound.muted); }
-onClick("muteBtn", () => { Sound.setMuted(!Sound.muted); syncMute(); });
+onClick("viewBtn", () => { LiveView.marksShown = !LiveView.marksShown; $("viewBtn").setAttribute("aria-pressed", LiveView.marksShown); text("viewBtn", LiveView.marksShown ? "סימונים" : "בלי סימונים"); });
+const muteButtons = document.querySelectorAll(".mute"); // home and cockpit, always in step
+function syncMute() { muteButtons.forEach(b => { b.textContent = Sound.muted ? "UNMUTE" : "MUTE"; b.setAttribute("aria-pressed", Sound.muted); }); }
+muteButtons.forEach(b => b.addEventListener("click", () => { b.blur(); Sound.setMuted(!Sound.muted); syncMute(); }));
 onClick("advBtn", () => { $("adv").hidden = !$("adv").hidden; $("advBtn").setAttribute("aria-expanded", !$("adv").hidden); showConfigs(); if (state) advanced(state); });
 onClick("mapBtn", () => state && action(state.adv.map ? "map_off" : "map_on"));
 onClick("soundTest", () => { if (Sound.muted) toast("הצלילים מושתקים. לחצו UNMUTE."); else Sound.test(); });
@@ -496,7 +567,7 @@ setInterval(() => {
   }
 }, 500);
 // A locked phone or a hidden tab cannot supervise a real car.
-document.addEventListener("visibilitychange", () => { if (document.hidden && running() && isOwner() && state.mode === "real") pause(); });
+document.addEventListener("visibilitychange", () => { if (document.hidden) cancelLights(); if (document.hidden && running() && isOwner() && state.mode === "real") pause(); });
 window.addEventListener("pagehide", () => { if (running() && isOwner()) api("/api/action", { action: "pause" }, { keepalive: true }).catch(() => {}); });
 
 /* ---------------------------------------------------------------- gallery */
@@ -652,7 +723,7 @@ const Player = (() => {
     duration = run.duration_s || 0;
     $("seek").max = duration || 1;
     const facts = [["תאריך", runDate(run)], ["סוג", KIND[run.kind]], ["משך", duration ? mmss(duration) : "לא ידוע"],
-      ["הקפות", run.laps === null ? "לא נמדדו" : `${run.laps}${run.lap_source === "manual" ? " (סומנו ידנית)" : ""}`]];
+      ["הקפות", run.laps === null ? "לא נמדדו" : `${run.laps}${run.lap_source === "manual" ? " (סומנו ידנית)" : run.lap_source?.startsWith("camera") ? " (נספרו מהמצלמה)" : ""}`]];
     if (run.lap_times.length) facts.push(["זמני הקפה", run.lap_times.map(t => t.toFixed(1)).join(", ")]);
     if (run.avg_speed !== null) facts.push(["מהירות ממוצעת בתנועה", `${Math.round(run.avg_speed)}% (פקודה)`]);
     $("runFacts").replaceChildren(...facts.flatMap(([k, v]) => [el("dt", { textContent: k }), el("dd", { textContent: v })]));

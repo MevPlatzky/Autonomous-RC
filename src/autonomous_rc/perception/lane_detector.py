@@ -179,6 +179,7 @@ _SURFACE_CONFIRM_FRAMES = 10  # tracked, agreeing frames that make a decision tr
 _SURFACE_FLIP_FRAMES = 5  # consecutive opposing frames that correct an untrusted decision
 _SURFACE_FLIP_FRAMES_TRUSTED = 50  # the same for a trusted one: outlasts driving through a hard shadow
 _SURFACE_FORGET_FRAMES = 50  # untracked frames after which trust expires (car was moved)
+_GAP_KERNEL = np.ones((9, 9), dtype=np.uint8)  # pixels of the small picture: spans a short gap between dashes
 _SURFACE_TRUSTED_STRIDE = 5  # a trusted decision is re-checked only on every n-th frame
 
 
@@ -474,7 +475,7 @@ class LaneDetector:
             k = self._cfg.blur_kernel_size
             gray = cv2.GaussianBlur(gray, (k, k), 0)
 
-        enhanced = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, self._morph_kernel)
+        enhanced = self._open_gaps(cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, self._morph_kernel))
         _, binary = cv2.threshold(
             enhanced, profile.contrast_threshold, 255, cv2.THRESH_BINARY
         )
@@ -542,6 +543,18 @@ class LaneDetector:
 
         return dash_mask, border_mask, rail_labels
 
+    def _open_gaps(self, contrast: np.ndarray) -> np.ndarray:
+        """Blank pixels much weaker than the ink beside them.
+
+        Short gaps between dashes are grey in the small picture. Taken for ink, they join the dashes into
+        one long line that passes for a border in the middle of the lane.
+        """
+        share = self._cfg.gap_contrast_ratio
+        if share <= 0.0:
+            return contrast
+        ink = cv2.convertScaleAbs(cv2.dilate(contrast, _GAP_KERNEL), alpha=share)
+        return cv2.subtract(contrast, cv2.compare(contrast, ink, cv2.CMP_LT))
+
     def _off_hue_map(self, roi_bgr: np.ndarray, gray: np.ndarray) -> np.ndarray | None:
         """Boolean map of pixels whose hue is not explained by legitimate lane paint.
 
@@ -598,7 +611,7 @@ class LaneDetector:
         roi_h, roi_w = gray.shape[:2]
         if not self._cfg.border_tracking or not profile.filter_solid_borders:
             return np.zeros((roi_h, roi_w), dtype=np.int32)
-        tall = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, self._border_kernel)
+        tall = self._open_gaps(cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, self._border_kernel))
         _, strokes = cv2.threshold(
             cv2.max(enhanced, tall), profile.contrast_threshold, 255, cv2.THRESH_BINARY
         )
@@ -1254,6 +1267,17 @@ class LaneDetector:
         )
         return left, right
 
+    def _confirms(self, raw_err: float) -> bool:
+        """Does this picture repeat the jump of the last one?
+
+        In a quick turn the lane sweeps across the picture, so no two pictures agree. Moving on in the same
+        direction confirms the jump just as well (confirm_sweep: the farthest it may move per picture).
+        """
+        assert self._jump_cand_err is not None
+        step = raw_err - self._jump_cand_err
+        away = self._jump_cand_err - self._smoothed_error
+        return abs(step) <= 0.15 or (step * away > 0.0 and abs(step) <= self._cfg.confirm_sweep)
+
     def _limited_error(self, dt: float) -> float:
         """Smoothed error, moving no faster than the car itself could move the lane in the picture."""
         error = float(np.clip(self._smoothed_error, -1.0, 1.0))
@@ -1382,7 +1406,7 @@ class LaneDetector:
             if self._has_lock and abs(raw_err - self._smoothed_error) > self._cfg.max_err_jump:
                 if (
                     self._jump_cand_err is not None
-                    and abs(raw_err - self._jump_cand_err) <= 0.15
+                    and self._confirms(raw_err)
                 ):
                     self._jump_cand_count += 1
                 else:

@@ -11,7 +11,23 @@
 <body>
 
 <main id="home" class="screen">
-  <div class="hero-img" aria-hidden="true"></div>
+  <div class="hero-img" aria-hidden="true">
+    <div class="hero-scene" id="heroScene" hidden>
+      <img id="heroPic" src="/hero" alt="">
+      <!-- The wheels are pieces of the photo itself: straightened to a circle, turned, and squeezed back. -->
+      <svg viewBox="0 0 1344 756">
+        <defs>
+          <radialGradient id="puff"><stop offset="0" stop-color="#ffd9bd" stop-opacity=".55"/><stop offset=".55" stop-color="#eeb7a4" stop-opacity=".22"/><stop offset="1" stop-color="#eeb7a4" stop-opacity="0"/></radialGradient>
+          <clipPath id="rimF"><ellipse cx="376.5" cy="542" rx="32.5" ry="49"/></clipPath>
+          <clipPath id="rimR"><ellipse cx="133.5" cy="456" rx="17.5" ry="39"/></clipPath>
+        </defs>
+        <g id="dust"></g>
+        <g clip-path="url(#rimF)"><g transform="translate(376.5 542) scale(.663 1)"><g class="spin"><g transform="scale(1.508 1) translate(-376.5 -542)"><image href="/hero" width="1344" height="756"/></g></g></g></g>
+        <g clip-path="url(#rimR)"><g transform="translate(133.5 456) scale(.449 1)"><g class="spin"><g transform="scale(2.227 1) translate(-133.5 -456)"><image href="/hero" width="1344" height="756"/></g></g></g></g>
+      </svg>
+    </div>
+  </div>
+  <button class="btn ghost mute corner" type="button" aria-pressed="false">MUTE</button>
   <div class="hero-copy">
     <h1>הרכב נוהג לבד.</h1>
     <p>המצלמה רואה את הקו, התוכנה מחליטה, ההגה פונה. לכם נשאר ללחוץ <b class="en">START</b>.</p>
@@ -53,7 +69,6 @@
     </div>
     <div class="setup-go">
       <button class="btn go" type="submit">לעמדת הנהיגה <kbd class="en">SPACE</kbd></button>
-      <label class="cfgpick">גרסת נהיגה <select id="setupCfg"></select></label>
       <p class="err" id="setupErr" role="alert"></p>
     </div>
   </form>
@@ -64,21 +79,29 @@
     <a class="btn ghost" id="homeBtn" href="#home">יציאה</a>
     <div class="status" id="status" data-s="connecting" role="status"><i></i><span id="statusText">מתחבר</span></div>
     <span class="chip" id="trackChip"></span>
+    <span class="chip ver" id="verChip" title="גרסת הנהיגה הפעילה. מחליפים במצב מתקדם."></span>
     <span class="chip dry en" id="dryChip" hidden>DRY-RUN</span>
     <span class="chip rec" id="recChip" hidden>מקליט</span>
     <span class="grow"></span>
     <span class="chip link" id="link"><i></i><bdi id="fps" class="num">0 FPS</bdi></span>
     <button class="btn ghost" id="viewBtn" type="button" aria-pressed="true">סימונים</button>
-    <button class="btn ghost" id="muteBtn" type="button" aria-pressed="false">MUTE</button>
+    <button class="btn ghost mute" id="muteBtn" type="button" aria-pressed="false">MUTE</button>
     <button class="btn ghost" id="advBtn" type="button" aria-expanded="false" aria-controls="adv">מצב מתקדם</button>
   </header>
 
   <section class="video" aria-label="מצלמת הרכב">
-    <img id="live" alt="" hidden>
+    <canvas id="live" hidden></canvas>
+    <div class="lights" id="lights" hidden aria-live="assertive">
+      <div class="lamps" aria-hidden="true"><i class="r"></i><i class="y"></i><i class="g"></i></div>
+      <b class="num" id="lightsNum"></b>
+      <p id="lightsSub">לחיצה נוספת מבטלת</p>
+    </div>
     <div class="veil" id="veil">
+      <div class="flag" id="flag" aria-hidden="true" hidden></div>
       <p id="veilText"></p>
       <button class="btn go big" id="veilBtn" type="button"></button>
       <p class="veil-sub" id="veilSub"></p>
+      <ol class="lapcards" id="lapCards" hidden></ol>
     </div>
     <p class="toast" id="toast" role="alert" hidden></p>
   </section>
@@ -114,7 +137,7 @@
     <div class="clock num"><span id="clock">60.0</span></div>
     <div class="dashes" id="dashes" aria-hidden="true"></div>
     <div class="laps"><small class="en">LAP</small><b class="num" id="laps">0</b></div>
-    <div class="laptimes"><bdi class="num" id="lapNow"></bdi><bdi class="num" id="lapLast"></bdi></div>
+    <div class="laptimes"><bdi class="num" id="lapNow"></bdi><bdi class="num" id="lapLast"></bdi><bdi class="num" id="lapBest"></bdi></div>
     <button class="btn" id="lapBtn" type="button" hidden>LAP</button>
     <button class="btn ghost" id="newRace" type="button">מרוץ חדש</button>
   </section>
@@ -187,6 +210,7 @@
 </main>
 
 <script src="/static/sound.js"></script>
+<script src="/static/view.js"></script>
 <script src="/static/app.js"></script>
 </body>
 </html>

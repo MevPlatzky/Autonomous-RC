@@ -34,7 +34,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--config",
         type=Path,
         default=None,
-        help="Config YAML (default: config.live_v3.yaml, else live_v2, live_v1, else config.tuned.yaml).",
+        help="Config YAML (default: config.live_v6.yaml, else live_v3, live_v2, live_v1, else config.tuned.yaml).",
     )
     parser.add_argument(
         "--map", choices=MAP_MODES, default=None, help="Track map: off, show (default: learn and draw only), assist."

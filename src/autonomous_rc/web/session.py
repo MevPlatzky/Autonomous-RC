@@ -39,15 +39,17 @@ REAL_DEADMAN_S = 2.0
 SIM_DEADMAN_S = 10.0  # no safety role: only stops a forgotten simulation from burning CPU
 RECORD_TAIL_S = 1.5  # keep filming briefly after a stop, to see why the lane was lost
 MAX_STOP_EVENTS = 50
+MIN_LAP_S = 4.0  # the LAP button and the camera may both report one lap; no car here is that fast
 ACTIVE = ("RUNNING", "WAITING")  # WAITING: a stalled drive that goes on by itself, so the car may move any moment
 # Offered in the UI, newest first. True marks a config that has not been proven on the real car: never the
 # default. Replaced versions stay on disk for looking at old runs, but offering them only invites mistakes.
 CONFIG_CHOICES = {
-    "config.live_v6.yaml": True,  # calmer steering, looks farther ahead, faster everywhere
+    "config.live_v6.yaml": False,  # calmer steering, looks farther ahead, faster everywhere
     "config.live_v5.yaml": True,  # v3 with later turn-in
     "config.live_v3.yaml": False,
 }
 DEFAULT_CONFIGS = (  # the first that exists
+    "config.live_v6.yaml",
     "config.live_v3.yaml",
     "config.live_v2.yaml",
     "config.live_v1.yaml",
@@ -129,6 +131,9 @@ class _Race:
     lap_started: float = 0.0
     laps: int = 0
     lap_times: list[float] = field(default_factory=list)
+    lap_sources: set[str] = field(default_factory=set)
+    last_source: str = ""
+    passes_seen: int = 0  # laps already taken from the track map
     progress: float = 0.0
     off_track: int = 0
     shortcuts: int = 0
@@ -359,7 +364,7 @@ class DriveSession:
                 self._reason = "lost"
             elif self._reason == "lost" and lane.status == TrackingStatus.TRACKING:
                 self._reason = "lost_found"
-            self._advance_race(live, running, dt)
+            self._advance_race(live, running, dt, packet.timestamp)
             self._publish(live, packet, lane, command, active, dt)
             self._refresh()
 
@@ -373,7 +378,6 @@ class DriveSession:
     def _mirror_estop(self, live: Any) -> None:
         if not self._estop.is_set():
             return
-        self._estop.clear()
         if live.state.value != "FAULT":
             if getattr(live.backend, "is_estopped", False):
                 live.state = type(live.state)("ESTOP")
@@ -382,6 +386,7 @@ class DriveSession:
             self._reason = "estop"
         self._command = ControlCommand.stop()
         self._refresh()
+        self._estop.clear()  # only now: until the snapshot says ESTOP, this flag is what tells the browsers
 
     def _serve_requests(self, live: Any) -> None:
         while True:
@@ -421,6 +426,8 @@ class DriveSession:
             if live.state.value != "RUNNING":  # the video stopped just now
                 return "no_video"
             self._reason = "running"
+            self._race.passes_seen = 0  # the camera counts laps from the place of this START
+            self._race.lap_started = self._race.elapsed
             if not self._race.active:
                 self._race.active = True
                 self._start_recording(live)
@@ -450,7 +457,9 @@ class DriveSession:
         elif req.action == "lap":
             if self.options.mode != "real" or state != "RUNNING":
                 return "lap_unavailable"
-            self._complete_lap()
+            race = self._race
+            if race.last_source != "camera" or race.elapsed - race.lap_started >= MIN_LAP_S:
+                self._complete_lap("manual", race.elapsed)
         elif req.action == "map_off":
             live.set_mapper(None)
         elif req.action == "map_on":
@@ -467,13 +476,30 @@ class DriveSession:
         if restart and hasattr(live.backend, "restart"):
             live.backend.restart()
 
-    def _complete_lap(self) -> None:
+    def _complete_lap(self, source: str, at: float) -> None:
         race = self._race
         race.laps += 1
-        race.lap_times.append(round(race.elapsed - race.lap_started, 2))
-        race.lap_started = race.elapsed
+        race.lap_sources.add(source)
+        race.last_source = source
+        race.lap_times.append(round(at - race.lap_started, 2))
+        race.lap_started = at
 
-    def _advance_race(self, live: Any, running: bool, dt: float) -> None:
+    def _take_camera_laps(self, live: Any, now: float) -> None:
+        """Real car: laps come from the pictures, a moment after they ended. `now` is on the picture clock."""
+        race = self._race
+        passes = (live.track_map or {}).get("passes", ())
+        for when in passes[race.passes_seen :]:
+            at = race.elapsed - (now - when)
+            if at - race.lap_started >= MIN_LAP_S:
+                self._complete_lap("camera", at)
+        race.passes_seen = len(passes)
+
+    def _lap_source(self) -> str:
+        if self.options.mode == "sim":
+            return "simulator"
+        return "+".join(sorted(self._race.lap_sources)) or "camera"
+
+    def _advance_race(self, live: Any, running: bool, dt: float, now: float) -> None:
         race = self._race
         if not running:
             return
@@ -482,9 +508,11 @@ class DriveSession:
         if truth_fn is not None:
             truth = truth_fn()
             while race.laps < truth.laps:
-                self._complete_lap()
+                self._complete_lap("simulator", race.elapsed)
             race.progress = max(0.0, truth.progress_laps - truth.laps)
             race.off_track, race.shortcuts = truth.off_track_count, truth.shortcut_events
+        else:
+            self._take_camera_laps(live, now)
         if self.options.auto_stop and race.elapsed >= RACE_SECONDS and live.state.value == "RUNNING":
             live.handle_key(ord(" "))
             race.finished = True
@@ -540,7 +568,7 @@ class DriveSession:
                 "config": self._config_name,
                 "drive_seconds": round(race.elapsed, 2),
                 "laps": race.laps if o.mode == "sim" or race.laps else None,
-                "lap_source": "simulator" if o.mode == "sim" else "manual",
+                "lap_source": self._lap_source(),
                 "lap_times": race.lap_times,
                 "off_track": race.off_track if o.mode == "sim" else None,
                 "shortcuts": race.shortcuts if o.mode == "sim" else None,
@@ -681,7 +709,7 @@ class DriveSession:
                 "laps": race.laps,
                 "lap_times": list(race.lap_times),
                 "lap_elapsed": round(race.elapsed - race.lap_started, 2),
-                "lap_source": "simulator" if sim else "manual",
+                "lap_source": self._lap_source(),
                 "progress": round(race.progress, 3) if sim else None,
                 "off_track": race.off_track if sim else None,
                 "shortcuts": race.shortcuts if sim else None,

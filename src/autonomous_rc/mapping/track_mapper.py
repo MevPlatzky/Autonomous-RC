@@ -39,7 +39,8 @@ from autonomous_rc.mapping.road_map import (
     find_closure,
     refine_road,
 )
-from autonomous_rc.mapping.visual_odometry import Lens, VisualMotion, VisualOdometry
+from autonomous_rc.mapping.lap_counter import LapCounter
+from autonomous_rc.mapping.visual_odometry import Lens, VisualMotion, VisualOdometry, working_picture
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 
 LOG = logging.getLogger(__name__)
@@ -151,6 +152,7 @@ class TrackMapper:
         # The simulated car is the measured car, so its steering centre is the one place to calibrate.
         center = config.simulation.steer_center_error_pct
         self._initial_trim = max(-_MAX_TRIM, min(_MAX_TRIM, center))
+        self._lap_counter = LapCounter()
         self._synchronous = synchronous
         self._lock = threading.Lock()  # guards the snapshot fields and the worker result
         self._worker: threading.Thread | None = None
@@ -202,6 +204,7 @@ class TrackMapper:
         self._car.trim = self._initial_trim  # _learn_trim() continues from here
         if self._eyes is not None:
             self._eyes.reset()
+        self._lap_counter.reset()
         self._closure: ClosureQuality | None = None
         self._pose = np.zeros(3)
         self._covariance = np.diag([1e-6, 1e-6, 1e-6])
@@ -262,6 +265,8 @@ class TrackMapper:
         before = self._pose[2]
         seen = self._eyes.step(image) if self._eyes is not None and image is not None else VisualMotion()
         distance, motion_covariance, modelled_turn = self._move(timestamp, seen)
+        if self._eyes is not None and image is not None:
+            self._lap_counter.update(working_picture(image), self._pose[2] - before, timestamp)
         placed = self._pose[2]
         view = self._view(lane, frame_size)
         if self._track is None:
@@ -681,6 +686,7 @@ class TrackMapper:
             "closed": self._track is not None,
             "trust": round(self._trust, 2) if self._state is MapState.LOCKED else 0.0,
             "refinements": self._refinements,
+            "passes": list(self._lap_counter.passes),  # laps seen by the camera, on the clock of the pictures
         }
         with self._lock:
             self._status = status

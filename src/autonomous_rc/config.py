@@ -151,6 +151,8 @@ class PerceptionConfig:
     wide_entry_bias: float = 0.0
     wide_entry_z: float = 5.5
     max_err_rate: float = 0.0  # largest change of lateral_error per second passed to the controller; 0 = no limit
+    gap_contrast_ratio: float = 0.0  # ink must have this share of the contrast beside it, so gaps stay gaps; 0 = off
+    confirm_sweep: float = 0.15  # a jump that moves on by up to this much per picture still counts as confirmed
 
 
 @dataclass(frozen=True)
@@ -880,6 +882,12 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
     max_err_rate = _optional_float(sec, "max_err_rate", "perception", 0.0)
     if max_err_rate < 0.0:
         raise ValueError("'perception.max_err_rate' must be >= 0")
+    gap_contrast = _optional_float(sec, "gap_contrast_ratio", "perception", 0.0)
+    if not (0.0 <= gap_contrast < 1.0):
+        raise ValueError("'perception.gap_contrast_ratio' must be in range [0, 1)")
+    confirm_sweep = _optional_float(sec, "confirm_sweep", "perception", 0.15)
+    if not (0.15 <= confirm_sweep <= 1.0):
+        raise ValueError("'perception.confirm_sweep' must be in range [0.15, 1]")
 
     return PerceptionConfig(
         working_width=working_width,
@@ -918,6 +926,8 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
         wide_entry_bias=wide_bias,
         wide_entry_z=wide_z,
         max_err_rate=max_err_rate,
+        gap_contrast_ratio=gap_contrast,
+        confirm_sweep=confirm_sweep,
     )
 
 

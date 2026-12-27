@@ -11,6 +11,7 @@ from pathlib import Path
 import shutil
 import socket
 import struct
+import struct
 import threading
 import time
 from typing import Any
@@ -277,7 +278,7 @@ def test_config_is_chosen_per_session_from_a_fixed_list(serve: Callable[..., Api
     assert info["config"] == "config.tuned.yaml"
     assert [(c["name"], c["experimental"]) for c in info["configs"]] == [
         ("config.tuned.yaml", False),  # what this server was started with
-        ("config.live_v6.yaml", True), ("config.live_v5.yaml", True), ("config.live_v3.yaml", False),
+        ("config.live_v6.yaml", False), ("config.live_v5.yaml", True), ("config.live_v3.yaml", False),
     ]
     assert info["throttle"]["config.live_v6.yaml"]["max_byte"] == 175
     for bad in ("../config.live_v3.yaml", "C:/x.yaml", "config.live_v1.yaml", 7, ["config.live_v3.yaml"]):
@@ -304,6 +305,34 @@ def test_the_map_is_shown_by_default_and_can_be_switched_off_while_driving(serve
             assert (state["adv"]["map"], state["state"]) == (shown, "RUNNING")
         assert live._mapper.steers is False
         assert api.post("/api/action", {"action": "map_off"}, "someone-else-123")[1]["error"] == "not_owner"
+
+
+def test_real_laps_come_from_the_camera_and_the_button_is_only_a_backup(serve: Callable[..., Api]) -> None:
+    api = serve(real_backend_factory=FakeCar())
+    api.post("/api/session", REAL)
+    api.wait(lambda s: s["phase"] == "open" and s["fps"] > 0)
+    session = api.server.manager.current
+    race, live = session._race, session._live
+    race.active, race.elapsed = True, 30.0
+
+    class Map:
+        track_map: dict[str, Any] = {"passes": [12.0]}  # seen at 12 s on the picture clock
+
+    session._take_camera_laps(Map, now=13.0)
+    assert (race.laps, race.lap_times, session._lap_source()) == (1, [29.0], "camera")
+    session._take_camera_laps(Map, now=13.1)  # the same list again
+    assert race.laps == 1
+    live.state = type(live.state)("RUNNING")
+    request = web_session._Request("lap", CLIENT)
+    race.elapsed = 31.0
+    session._apply(live, request)  # pressed for the lap the camera has just counted
+    assert race.laps == 1
+    race.elapsed = 41.0
+    session._apply(live, request)  # the camera missed one
+    assert (race.laps, race.lap_times[-1], session._lap_source()) == (2, 12.0, "camera+manual")
+    Map.track_map = {"passes": [12.0, 23.5]}
+    session._take_camera_laps(Map, now=24.0)  # ... or was only slower than the finger
+    assert race.laps == 2
 
 
 def test_a_session_can_open_without_the_map(serve: Callable[..., Api]) -> None:
@@ -608,6 +637,16 @@ def test_simulator_drives_streams_and_records(serve: Callable[..., Api], sim_tra
     conn = http.client.HTTPConnection("127.0.0.1", api.port, timeout=5)
     conn.request("GET", "/stream/live?view=overlay")
     assert b"\xff\xd8" in conn.getresponse().read(4000)
+    drawn = http.client.HTTPConnection("127.0.0.1", api.port, timeout=5)
+    drawn.request("GET", "/stream/drive")
+    stream = drawn.getresponse()
+    for lines_sent in (True, False):  # the map lines come once, then only its state
+        text, jpeg = struct.unpack(">II", stream.read(8))
+        shown = json.loads(stream.read(text))
+        assert stream.read(jpeg)[:2] == b"\xff\xd8"
+        assert shown["size"] == [640, 360] and shown["lane"] == "TRACKING" and len(shown["center"]) >= 2
+        assert ("left" in shown["map"]) is lines_sent and shown["map"]["state"] == "LEARNING"
+    drawn.close()
 
     assert api.action("start")[0] == 200
     with Heart(api):
@@ -749,7 +788,7 @@ def test_gallery_lists_plays_and_survives_corrupt_files(serve: Callable[..., Api
 def test_default_config_prefers_the_newest_proven_version(tmp_path: Path) -> None:
     assert default_config_path(tmp_path).name == "config.tuned.yaml"
     for name in (
-        "config.tuned.yaml", "config.live_v1.yaml", "config.live_v2.yaml", "config.live_v3.yaml",
+        "config.tuned.yaml", "config.live_v1.yaml", "config.live_v2.yaml", "config.live_v3.yaml", "config.live_v6.yaml",
     ):
         (tmp_path / name).write_text("")
         assert default_config_path(tmp_path).name == name

@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import socket
 import socketserver
+import struct
 import sys
 import threading
 import time
@@ -22,6 +23,7 @@ from typing import Any
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from autonomous_rc.web.gallery import MAX_UPLOAD_BYTES, UPLOAD_CHUNK, Gallery, GalleryBusy, UploadError
+from autonomous_rc.web.publisher import marks
 from autonomous_rc.web.session import REPO_ROOT, DriveSession, SessionError, SessionManager
 
 LOG = logging.getLogger(__name__)
@@ -31,6 +33,7 @@ STATIC_FILES = {
     "style.css": "text/css; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "sound.js": "text/javascript; charset=utf-8",
+    "view.js": "text/javascript; charset=utf-8",
 }
 HERO_NAMES = ("hero.jpg", "hero.jpeg")
 CLIENT_HEADER = "X-RC-Client"
@@ -170,6 +173,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._stream(self._events)
         if path == "/stream/live":
             return self._stream(lambda: self._live(query))
+        if path == "/stream/drive":
+            return self._stream(lambda: self._drive(query))
         if path == "/api/runs":
             return self._json({"runs": server.gallery.list_runs()})
         match = re.fullmatch(r"/api/runs/([^/]+)/(telemetry|thumb|play|sync)", path)
@@ -288,6 +293,34 @@ class Handler(BaseHTTPRequestHandler):
                 )
         finally:
             hub.remove_viewer(view)
+
+    def _drive(self, query: dict[str, str]) -> None:
+        """Plain pictures, each with the marks that belong to it: the browser draws those sharply itself.
+
+        Per picture: length of the JSON, length of the JPEG (big-endian uint32 each), JSON, JPEG.
+        """
+        session = self.server.manager.current
+        if session is None:
+            return self._error(404, "no_session")
+        skip = 1 if query.get("half") == "1" else 0
+        self._start_stream("application/octet-stream")
+        hub = session.publisher
+        hub.add_viewer("raw")
+        try:
+            seq, known_map = 0, None
+            while not hub.closed:
+                item = hub.next_marked(seq + skip if seq else 0, timeout=1.0)
+                if item is None:
+                    if self.server.manager.current is not session:
+                        return
+                    self.wfile.write(struct.pack(">II", 0, 0))  # only a write reveals that the client is gone
+                    continue
+                seq, jpeg, frame = item
+                text = json.dumps(marks(frame, known_map), separators=(",", ":")).encode()
+                known_map = frame.track_map["rev"] if frame.track_map is not None else None
+                self.wfile.write(struct.pack(">II", len(text), len(jpeg)) + text + jpeg)
+        finally:
+            hub.remove_viewer("raw")
 
     # --- POST: every state change
     def _refusal(self, content_type: str) -> str | None:
