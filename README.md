@@ -2,6 +2,10 @@
 
 **[קראו בעברית](README.he.md)**
 
+[![Watch the video: the driving screen next to the car filmed from above](docs/images/video_en.jpg)](https://youtu.be/wSYryuDO50Y)
+*Click to watch (2:15, with sound). Two real 60-second runs, one after the other: 5 laps on board 4, then 6 laps on a simpler pink board.
+Left: the driving screen. Right: the same run from above. The screen is a replay of the recorded run, with the steering, speed and lap times measured in it.*
+
 A small Wi-Fi toy car with a camera drives laps on a poster-board track by itself. A program on the PC looks at the live picture, finds the
 dashed line, and steers the car about 25 times a second. Nobody touches the controls.
 
