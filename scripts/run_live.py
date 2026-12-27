@@ -39,9 +39,12 @@ WINDOW = "RC Live - CLICK HERE"
 CAP_STEP = 5.0
 DEFAULT_CAP = 35.0
 LOST_TIMEOUT_S = 0.5
+RATE_MEASURE_S = 2.5  # the grabber needs 2 s of pictures to measure the camera's real frame rate
 
 
 class LiveState(str, Enum):
+    """States of a drive. Only RUNNING moves the car."""
+
     PAUSED = "PAUSED"
     RUNNING = "RUNNING"
     WAITING = "WAITING"  # was RUNNING, but video or link stalled: neutral until both are back, then RUNNING
@@ -396,6 +399,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         session.open()
         if args.record:
+            time.sleep(RATE_MEASURE_S)  # the car is still paused; a recording needs the real frame rate
             meta = session.backend.get_metadata()
             recorder = RaceRecorder(
                 # Never let disk I/O block the control loop.

@@ -95,6 +95,31 @@ def test_latest_frame_grabber_overwrites_stale_frames_and_sets_buffer_size() -> 
         assert cap.released is True
 
 
+@pytest.mark.parametrize(("pictures", "expected_fps"), [(80, 25.0), (20, 30.0)])
+def test_frame_rate_is_measured_not_taken_from_the_stream(pictures: int, expected_fps: float) -> None:
+    """The car's stream announces 30 FPS but sends 25, which made recordings play 20 % too fast."""
+    clock = FakeClock(start=10.0)
+    done, hold = threading.Event(), threading.Event()
+
+    def frame_fn(idx: int):
+        if idx >= pictures:
+            done.set()
+            hold.wait(timeout=5.0)
+            return False, None
+        clock.advance(0.04)
+        return True, make_test_frame(idx)
+
+    cap = FakeVideoCapture(frame_fn=frame_fn, fps=30.0)
+    grabber = LatestFrameGrabber("rtsp://fake/stream", capture_factory=lambda _: cap, clock=clock)
+    grabber.start()
+    try:
+        assert done.wait(timeout=5.0)
+        assert grabber.get_metadata().fps == pytest.approx(expected_fps, abs=0.1)
+    finally:
+        hold.set()
+        grabber.stop()
+
+
 def test_latest_frame_grabber_disconnect_marks_unconnected() -> None:
     clock = FakeClock()
     cap = FakeVideoCapture(frames=[make_test_frame(1)], loop=False)
