@@ -130,7 +130,9 @@ class LiveSession:
         if self._first_after_stall:  # no derivative kick from the unknown error before the gap
             self._first_after_stall = False
             self._controller.state.prev_error = max(-1.0, min(1.0, lane.lateral_error))
-        command = self._controller.compute(lane, packet.timestamp, self._map_hint(lane, packet))
+        steers = self._mapper is not None and self._mapper.steers
+        hint = self._map_hint(lane, packet) if steers else None
+        command = self._controller.compute(lane, packet.timestamp, hint)
         command = replace(command, speed=min(command.speed, self.speed_cap))
 
         if lane.status == TrackingStatus.LOST:
@@ -156,6 +158,8 @@ class LiveSession:
         self.backend.send_command(command)
         t3 = time.perf_counter()
         self._controller.note_sent(command)  # the cap or a pause may have changed the computed command
+        if not steers:  # a map that is only shown must not delay the command
+            self._map_hint(lane, packet)
         if self._mapper is not None:
             self._mapper.note_sent(command)
         self.timing = {
@@ -174,7 +178,7 @@ class LiveSession:
             return None
         h, w = packet.image.shape[:2]
         try:
-            return self._mapper.update(lane, packet.timestamp, (w, h))
+            return self._mapper.update(lane, packet.timestamp, (w, h), packet.image)
         except Exception:
             LOG.exception("track map switched off")
             self._mapper = None

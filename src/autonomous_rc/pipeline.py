@@ -102,7 +102,7 @@ class AutonomousPipeline:
         if self._mapper is None:
             return lane, self._controller.compute(lane, packet.timestamp)
         h, w = packet.image.shape[:2]
-        hint = self._mapper.update(lane, packet.timestamp, (w, h))
+        hint = self._mapper.update(lane, packet.timestamp, (w, h), packet.image)
         command = self._controller.compute(lane, packet.timestamp, hint)
         self._mapper.note_sent(command)
         return lane, command

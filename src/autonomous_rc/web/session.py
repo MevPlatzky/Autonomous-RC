@@ -45,6 +45,7 @@ CONFIG_CHOICES = {
     "config.live_v3.yaml": False,
     "config.live_v2.yaml": False,
     "config.live_v1.yaml": False,
+    "config.live_v5.yaml": True,  # v3 with later turn-in, not yet driven on the real car: never the default
     "config.live_v4.yaml": True,  # faster straights, not yet driven on the real car: never the default
     "config.night.yaml": False,
     "config.night_fast.yaml": True,

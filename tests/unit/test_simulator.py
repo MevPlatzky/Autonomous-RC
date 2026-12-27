@@ -316,3 +316,33 @@ def test_throttle_curve_leaves_bytes_up_to_155_as_in_live_v3(repo_root: Path) ->
         assert cruise(v4, byte) == pytest.approx(cruise(v3, byte), abs=1e-9)
     speeds = [cruise(v4, byte) for byte in (155, 165, 175)]
     assert speeds == pytest.approx([0.36, 0.512, 0.664], abs=0.001)  # not cut off at 1.25 x byte 155
+
+
+def test_a_wheel_over_the_line_is_counted_before_the_car_leaves_the_lane(default_config: AppConfig) -> None:
+    sim = replace(default_config.simulation, body_width_m=0.034, camera_forward_m=0.0)
+    backend = SimulatorBackend(replace(default_config, simulation=sim), track_name="white_45x130", direction="cw")
+    backend.open()
+    x, y, yaw = backend.track.start_pose()
+    half = float(backend.track.local_half_width_m[0])
+    for inside_m, over in ((0.025, False), (0.010, True)):  # middle of the car to the line; half a car is 17 mm
+        side = half - inside_m
+        backend._physics.reset(x + side * backend.track.left_normals_xy[0, 0], y + side * backend.track.left_normals_xy[0, 1], yaw)
+        backend._record_metrics()
+        report = backend.build_report()
+        assert report.off_track_events == 0
+        assert report.wheel_over_line_events == int(over)
+        assert report.min_wheel_clearance_m == pytest.approx(inside_m - 0.017, abs=0.002)
+
+
+def test_the_camera_sits_in_front_of_the_axle(default_config: AppConfig) -> None:
+    pictures = []
+    for forward_m, ahead_m in ((0.0, 0.025), (0.025, 0.0)):
+        sim = replace(default_config.simulation, camera_forward_m=forward_m)
+        backend = SimulatorBackend(replace(default_config, simulation=sim), track_name="white_45x130", direction="cw")
+        backend.open()
+        x, y, yaw = backend.track.start_pose()
+        backend._physics.reset(x + ahead_m * math.cos(yaw), y + ahead_m * math.sin(yaw), yaw)
+        packet = backend.read_frame()
+        assert packet is not None
+        pictures.append(packet.image)
+    assert np.array_equal(*pictures)

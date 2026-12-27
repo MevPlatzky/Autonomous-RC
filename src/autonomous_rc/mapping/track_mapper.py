@@ -39,6 +39,7 @@ from autonomous_rc.mapping.road_map import (
     find_closure,
     refine_road,
 )
+from autonomous_rc.mapping.visual_odometry import Lens, VisualMotion, VisualOdometry
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 
 LOG = logging.getLogger(__name__)
@@ -55,6 +56,8 @@ _LEARN_NOISE, _LEARN_FLOOR = (0.20, 0.05, 0.05), (1e-3, 1e-3, 0.005)
 # On the closed map the views are compared with a fixed reference, so there they may correct more,
 # which is what follows a car that suddenly drives faster or slower than in the first lap.
 _STEP_NOISE, _STEP_FLOOR = (0.40, 0.10, 0.30), (1e-3, 1e-3, 0.04)
+# Motion measured in the pictures does not drift when the car speeds up or slips.
+_SEEN_NOISE, _SEEN_FLOOR = (0.15, 0.08, 0.08), (1e-3, 1e-3, 0.01)
 _TRIM_DISTANCE_M = 0.8  # driven distance over which the steering trim is averaged
 _MAX_TRIM = 12.0  # wheel percent
 _WINDOW_BEHIND_M, _WINDOW_AHEAD_M = 0.05, 0.30  # part of the map compared with one picture
@@ -139,6 +142,12 @@ class TrackMapper:
         self._focal = self._cfg.focal_ratio or config.perception.focal_ratio
         self._camera_height = self._cfg.camera_height_m or config.simulation.camera_height_m
         self._params = self._car_params(config, self._cfg)
+        self._lever = config.simulation.camera_forward_m
+        self._eyes: VisualOdometry | None = None
+        if self._cfg.visual_odometry:
+            lens = Lens(self._horizon, self._focal, self._cfg.barrel_k1)
+            scales = self._cfg.visual_yaw_scale, self._cfg.visual_forward_scale
+            self._eyes = VisualOdometry(lens, self._camera_height, self._lever, *scales)
         # The simulated car is the measured car, so its steering centre is the one place to calibrate.
         center = config.simulation.steer_center_error_pct
         self._initial_trim = max(-_MAX_TRIM, min(_MAX_TRIM, center))
@@ -191,6 +200,8 @@ class TrackMapper:
         self._state = MapState.LEARNING
         self._car = CarModel(self._params)
         self._car.trim = self._initial_trim  # _learn_trim() continues from here
+        if self._eyes is not None:
+            self._eyes.reset()
         self._closure: ClosureQuality | None = None
         self._pose = np.zeros(3)
         self._covariance = np.diag([1e-6, 1e-6, 1e-6])
@@ -238,7 +249,10 @@ class TrackMapper:
         frame_size: tuple[int, int],
         image: np.ndarray | None = None,
     ) -> MapHint | None:
-        """Process one picture; frame_size is (width, height). Returns a hint only while LOCKED."""
+        """Process one picture; frame_size is (width, height). Returns a hint only while LOCKED.
+
+        With mapping.visual_odometry the `image` tells how the car moved; without it the commands do.
+        """
         if self._last_time is not None and timestamp - self._last_time > _MAX_GAP_S:
             self._interrupt()
         if self._last_time is None:
@@ -246,7 +260,8 @@ class TrackMapper:
         self._last_time, self._noted = timestamp, False
         self._collect(timestamp)
         before = self._pose[2]
-        distance, motion_covariance, modelled_turn = self._move(timestamp)
+        seen = self._eyes.step(image) if self._eyes is not None and image is not None else VisualMotion()
+        distance, motion_covariance, modelled_turn = self._move(timestamp, seen)
         placed = self._pose[2]
         view = self._view(lane, frame_size)
         if self._track is None:
@@ -263,6 +278,11 @@ class TrackMapper:
         hint = self._hint(self._track, timestamp) if self._track is not None and trusted else None
         self._publish()
         return hint if self._cfg.assist and self.assist_allowed else None
+
+    @property
+    def steers(self) -> bool:
+        """False: update() never returns a hint, so it may run after the command was sent."""
+        return self._cfg.assist
 
     @property
     def assist_allowed(self) -> bool:
@@ -292,6 +312,8 @@ class TrackMapper:
         if self._track is None:
             self.reset()
             return
+        if self._eyes is not None:
+            self._eyes.reset()
         self._state = MapState.RELOCKING
         self._trust = self._consistent_m = self._lost_m = 0.0
         self._relock_m = _RELOCK_M
@@ -304,13 +326,25 @@ class TrackMapper:
 
     # --- Odometry -------------------------------------------------------------------------
 
-    def _move(self, timestamp: float) -> tuple[float, np.ndarray, float]:
+    def _move(self, timestamp: float, seen: VisualMotion) -> tuple[float, np.ndarray, float]:
         """Advance the pose to the moment the picture shows; returns distance, covariance, modelled yaw."""
         motion: Motion = self._car.catch_up(timestamp)
+        modelled_turn = -motion.yaw
+        if seen.yaw is not None or seen.forward is not None:
+            yaw = motion.yaw if seen.yaw is None else seen.yaw
+            length = motion.distance if seen.forward is None else seen.forward
+            motion = Motion(yaw, length * math.cos(0.5 * yaw), length * math.sin(0.5 * yaw), length)
+        if self._lever:  # the pose is that of the camera, which swings sideways in front of the axle
+            forward = motion.forward - self._lever * (1.0 - math.cos(motion.yaw))
+            motion = motion._replace(forward=forward, right=motion.right + self._lever * math.sin(motion.yaw))
         scale = self._scale
         step = np.array([scale * motion.forward, -scale * motion.right, -motion.yaw])
         moving = motion.distance > 0.0
-        share, floor = (_LEARN_NOISE, _LEARN_FLOOR) if self._track is None else (_STEP_NOISE, _STEP_FLOOR)
+        share, floor = _STEP_NOISE, _STEP_FLOOR
+        if self._track is None:
+            share, floor = _LEARN_NOISE, _LEARN_FLOOR
+        elif seen.forward is not None:
+            share, floor = _SEEN_NOISE, _SEEN_FLOOR
         noise = np.array(share) * [scale * motion.distance, scale * motion.distance, abs(motion.yaw)]
         noise += np.array(floor) if moving else 1e-5
         covariance = np.diag(noise**2)
@@ -319,7 +353,7 @@ class TrackMapper:
         self._pose = compose(self._pose, float(step[0]), float(step[1]), float(step[2]))
         distance = math.hypot(step[0], step[1])
         self._travel += distance
-        return distance, turn @ covariance @ turn.T, -motion.yaw
+        return distance, turn @ covariance @ turn.T, modelled_turn
 
     def _learn_trim(self, turned: float, modelled: float) -> None:
         """Learn which wheel value drives straight: servo trim differs from car to car."""
@@ -334,7 +368,13 @@ class TrackMapper:
         view = LineSet.join(
             [
                 project_border(
-                    border, frame_size, self._horizon, self._focal, self._camera_height, self._cfg.max_range_m
+                    border,
+                    frame_size,
+                    self._horizon,
+                    self._focal,
+                    self._camera_height,
+                    self._cfg.max_range_m,
+                    self._cfg.barrel_k1,
                 )
                 for border in (lane.left_border_points, lane.right_border_points)
             ]

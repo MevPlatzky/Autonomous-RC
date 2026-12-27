@@ -17,7 +17,7 @@ from autonomous_rc.control import PidSpeedController
 from autonomous_rc.core.types import ControlCommand, FramePacket
 from autonomous_rc.hardware.protocol import UdpCommandClient
 from autonomous_rc.hardware.rtsp_reader import LatestFrameGrabber
-from autonomous_rc.mapping import MapLog, TrackMapper
+from autonomous_rc.mapping import MapLog, TrackMapper, with_map_mode
 from autonomous_rc.perception import LaneDetector, OverlayRenderer
 from autonomous_rc.perception.types import TrackingStatus
 from conftest import FakeVideoCapture, MockUdpTransport, make_white_board_frame
@@ -421,3 +421,19 @@ def test_speed_cap_cuts_straights_and_leaves_turn_throttle_alone(live: Any, repo
     turn = ControlCommand(wheel=100.0, speed=cfg.control.min_speed + cfg.control.turn_throttle_boost)
     assert [sent(straight, cap) for cap in (45.0, 73.0, 100.0)] == [155, 165, 175]
     assert [sent(turn, cap) for cap in (45.0, 73.0, 100.0)] == [149, 149, 149]
+
+
+@pytest.mark.parametrize(("mode", "expected"), [("show", ["send", "map"]), ("assist", ["map", "send"])])
+def test_a_map_that_is_only_shown_never_delays_the_command(
+    live: Any, default_config: AppConfig, mode: str, expected: list[str]
+) -> None:
+    cfg = with_map_mode(default_config, mode)
+    mapper = TrackMapper(cfg, synchronous=True)
+    session, _ = _session(live, cfg, mapper=mapper)
+    session.handle_key(ord(" "))
+    order: list[str] = []
+    update, send = mapper.update, session.backend.send_command
+    mapper.update = lambda *a: (order.append("map"), update(*a))[1]  # type: ignore[method-assign]
+    session.backend.send_command = lambda c: (order.append("send"), send(c))[1]
+    _feed(session, np.full((360, 640, 3), 255, np.uint8), 0, 1)
+    assert order == expected

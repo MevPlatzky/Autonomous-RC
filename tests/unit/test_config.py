@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import fields
+import math
 from pathlib import Path
 
 import pytest
@@ -319,6 +321,21 @@ def test_live_v4_keeps_the_turn_throttle_bytes_and_the_car_of_v3(repo_root: Path
     )
     assert v4.simulation.steer_center_error_pct == -3.2 and v4.mapping.enabled is False
     assert v3.control.plant_speed_curve == () and v3.throttle.speed_curve == ()  # v3 drives as before
+
+
+def test_live_v5_changes_the_line_but_no_speed_or_byte_of_v3(repo_root: Path) -> None:
+    v3, v5 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v3", "v5"))
+    assert (v5.steering, v5.throttle, v5.safety, v5.protocol) == (v3.steering, v3.throttle, v3.safety, v3.protocol)
+    changed = {f.name for f in fields(v3.control) if getattr(v3.control, f.name) != getattr(v5.control, f.name)}
+    assert all(name.startswith("plant_") for name in changed)  # the car model only: no gain and no speed
+    sim, control = v5.simulation, v5.control
+    assert (sim.max_speed_mps, sim.static_drag_mps, sim.steer_drag_mps, sim.throttle_response_tau_s) == (
+        control.plant_speed_mps, control.plant_static_drag_mps, control.plant_steer_drag_mps, control.plant_speed_tau_s,
+    )
+    for degrees, bend in ((sim.left_max_steer_deg, control.plant_curvature_left), (sim.right_max_steer_deg, control.plant_curvature_right)):
+        assert math.tan(math.radians(degrees)) / sim.wheelbase_m == pytest.approx(bend, rel=0.01)
+    assert sim.steer_center_error_pct == -3.2 and v5.mapping.enabled is False and v5.mapping.visual_odometry
+    assert not v3.mapping.visual_odometry and v3.simulation.camera_forward_m == 0.0  # v3 drives as before
 
 
 @pytest.mark.parametrize(

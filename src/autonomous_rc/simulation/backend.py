@@ -73,6 +73,10 @@ class EpisodeReport:
     wall_fps: float = 0.0
     realtime_factor: float = 0.0
     shortcut_events: int = 0
+    # off_track_* asks whether the middle of the car left the lane; these ask whether a wheel did.
+    wheel_over_line_events: int = 0
+    wheel_over_line_seconds: float = 0.0
+    min_wheel_clearance_m: float = 0.0  # smallest distance from a wheel to a line, < 0: over it
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -191,6 +195,10 @@ class SimulatorBackend(CarBackend):
         self._failure_location: FailureLocation | None = None
         self._trajectory: list[tuple[float, float]] = []
         self._last_proj_off_track = False
+        self._wheel_over = False
+        self._wheel_over_events = 0
+        self._wheel_over_seconds = 0.0
+        self._min_clearance_m = math.inf
 
     @property
     def track(self) -> TrackWorld:
@@ -260,6 +268,10 @@ class SimulatorBackend(CarBackend):
         self._failure_location = None
         self._trajectory = [(x0, y0)]
         self._last_proj_off_track = self._track.is_off_track(x0, y0, proj)
+        self._wheel_over = False
+        self._wheel_over_events = 0
+        self._wheel_over_seconds = 0.0
+        self._min_clearance_m = math.inf
 
         self._frame_idx = 0
         self._sim_time_s = 0.0
@@ -299,13 +311,19 @@ class SimulatorBackend(CarBackend):
             return BatteryLevel.MEDIUM
         return BatteryLevel.EMPTY
 
+    def _ahead(self, forward_m: float) -> tuple[float, float]:
+        """World position of a point this far in front of the rear axle."""
+        st = self._physics.state
+        return st.x_m + forward_m * math.cos(st.yaw_rad), st.y_m + forward_m * math.sin(st.yaw_rad)
+
     def _record_metrics(self) -> bool:
         """Update evaluation-only track metrics. Return True if run must terminate."""
         st = self._physics.state
-        self._distance_m += math.hypot(st.x_m - self._prev_xy[0], st.y_m - self._prev_xy[1])
-        self._prev_xy = (st.x_m, st.y_m)
+        x_m, y_m = self._ahead(0.5 * self._sim.camera_forward_m)  # middle of the body
+        self._distance_m += math.hypot(x_m - self._prev_xy[0], y_m - self._prev_xy[1])
+        self._prev_xy = (x_m, y_m)
 
-        proj = self._track.project_pose(st.x_m, st.y_m, st.yaw_rad, hint_idx=self._hint_idx)
+        proj = self._track.project_pose(x_m, y_m, st.yaw_rad, hint_idx=self._hint_idx)
         self._hint_idx = proj.nearest_idx
 
         ds = proj.s_m - self._prev_s_m
@@ -330,9 +348,17 @@ class SimulatorBackend(CarBackend):
         self._cte_samples.append(proj.abs_cte_m)
         if proj.abs_cte_m > self._max_cte_m:
             self._max_cte_m = proj.abs_cte_m
-        self._trajectory.append((st.x_m, st.y_m))
+        self._trajectory.append((x_m, y_m))
 
-        off_track = self._track.is_off_track(st.x_m, st.y_m, proj)
+        clearance = float(self._track.local_half_width_m[proj.nearest_idx]) - proj.abs_cte_m
+        clearance -= 0.5 * self._sim.body_width_m
+        self._min_clearance_m = min(self._min_clearance_m, clearance)
+        if clearance < 0.0:
+            self._wheel_over_seconds += self._dt
+            self._wheel_over_events += 0 if self._wheel_over else 1
+        self._wheel_over = clearance < 0.0
+
+        off_track = self._track.is_off_track(x_m, y_m, proj)
         self._last_proj_off_track = off_track
         if off_track:
             self._off_track_frames += 1
@@ -345,8 +371,8 @@ class SimulatorBackend(CarBackend):
                         reason="off_track",
                         time_s=self._sim_time_s,
                         s_m=proj.s_m,
-                        x_m=st.x_m,
-                        y_m=st.y_m,
+                        x_m=x_m,
+                        y_m=y_m,
                         cte_m=proj.signed_cte_m,
                     )
         else:
@@ -357,15 +383,15 @@ class SimulatorBackend(CarBackend):
             return True
 
         # Only terminate early for extreme off-board drift (> 0.45 m past poster edge).
-        if self._track.board_edge_distance_m(st.x_m, st.y_m) > 0.45:
+        if self._track.board_edge_distance_m(x_m, y_m) > 0.45:
             self._failure_reason = "left_world"
             if self._failure_location is None:
                 self._failure_location = FailureLocation(
                     reason="left_world",
                     time_s=self._sim_time_s,
                     s_m=proj.s_m,
-                    x_m=st.x_m,
-                    y_m=st.y_m,
+                    x_m=x_m,
+                    y_m=y_m,
                     cte_m=proj.signed_cte_m,
                 )
             return True
@@ -404,8 +430,7 @@ class SimulatorBackend(CarBackend):
 
         st = self._physics.state
         image = self._renderer.render(
-            st.x_m,
-            st.y_m,
+            *self._ahead(self._sim.camera_forward_m),
             st.yaw_rad,
             lighting=self._lighting,
             rng=self._rng,
@@ -520,6 +545,9 @@ class SimulatorBackend(CarBackend):
             wall_fps=round(wall_fps, 1),
             realtime_factor=round(rt_factor, 2),
             shortcut_events=self._shortcut_events,
+            wheel_over_line_events=self._wheel_over_events,
+            wheel_over_line_seconds=round(self._wheel_over_seconds, 2),
+            min_wheel_clearance_m=round(self._min_clearance_m, 4) if math.isfinite(self._min_clearance_m) else 0.0,
         )
 
     def close(self) -> None:

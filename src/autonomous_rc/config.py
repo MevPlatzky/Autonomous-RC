@@ -259,6 +259,10 @@ class SimulationConfig:
     # Wheel offset (percent) at which the car really goes straight while steering.center_byte is sent for
     # 50 %; < 0: it needs a little left. Also the first guess of the track map, which keeps learning it.
     steer_center_error_pct: float = 0.0
+    # The camera sits this far in front of the point the car turns about (its rear axle). In a turn it
+    # reaches the bend before the body does, so steering at the right moment for the camera is too early.
+    camera_forward_m: float = 0.0
+    body_width_m: float = 0.034  # tyre to tyre; only for counting wheels over a lane line
 
     @property
     def max_episode_time_s(self) -> float:
@@ -286,6 +290,12 @@ class MappingConfig:
     horizon_ratio: float = 0.0
     focal_ratio: float = 0.0
     camera_height_m: float = 0.0
+    barrel_k1: float = 0.0  # > 0: the edges of the picture are squeezed (wide-angle lens)
+    # Measure turning and distance in the pictures instead of computing them from the commands. The two
+    # factors correct what the measurement misses; they were found with a film taken from above.
+    visual_odometry: bool = False
+    visual_yaw_scale: float = 1.0
+    visual_forward_scale: float = 1.0
     # Virtual road.
     car_width_m: float = 0.045
     safety_margin_m: float = 0.010
@@ -1165,8 +1175,8 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
         raise ValueError("'simulation.camera_hfov_deg' must be in range [30, 160]")
 
     barrel_k1 = _float("barrel_k1", defaults.barrel_k1)
-    if not (-0.5 <= barrel_k1 <= 0.5):
-        raise ValueError("'simulation.barrel_k1' must be in range [-0.5, 0.5]")
+    if not (-0.6 <= barrel_k1 <= 0.6):
+        raise ValueError("'simulation.barrel_k1' must be in range [-0.6, 0.6]")
 
     wheelbase_m = _float("wheelbase_m", defaults.wheelbase_m)
     if wheelbase_m <= 0.0:
@@ -1224,6 +1234,12 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
     steer_center_error_pct = _float("steer_center_error_pct", defaults.steer_center_error_pct)
     if not (-25.0 <= steer_center_error_pct <= 25.0):
         raise ValueError("'simulation.steer_center_error_pct' must be in range [-25, 25]")
+    camera_forward_m = _float("camera_forward_m", defaults.camera_forward_m)
+    if not (-0.2 <= camera_forward_m <= 0.2):
+        raise ValueError("'simulation.camera_forward_m' must be in range [-0.2, 0.2]")
+    body_width_m = _float("body_width_m", defaults.body_width_m)
+    if not (0.0 <= body_width_m <= 0.3):
+        raise ValueError("'simulation.body_width_m' must be in range [0, 0.3]")
 
     return SimulationConfig(
         default_track=default_track,
@@ -1257,6 +1273,8 @@ def _parse_simulation(raw: dict[str, Any]) -> SimulationConfig:
         static_drag_mps=static_drag_mps,
         steer_drag_mps=steer_drag_mps,
         steer_center_error_pct=steer_center_error_pct,
+        camera_forward_m=camera_forward_m,
+        body_width_m=body_width_m,
     )
 
 
@@ -1266,7 +1284,7 @@ def _parse_mapping(raw: dict[str, Any]) -> MappingConfig:
     sec = _require_section(raw, "mapping")
     values: dict[str, Any] = {
         key: _optional_bool(sec, key, "mapping", getattr(MappingConfig, key))
-        for key in ("enabled", "assist", "use_measured_car")
+        for key in ("enabled", "assist", "use_measured_car", "visual_odometry")
     }
     for key, low, high in (
         ("speed_mps", 0.01, 3.0),
@@ -1276,6 +1294,9 @@ def _parse_mapping(raw: dict[str, Any]) -> MappingConfig:
         ("horizon_ratio", 0.0, 0.9),
         ("focal_ratio", 0.0, 2.0),
         ("camera_height_m", 0.0, 0.5),
+        ("barrel_k1", -1.0, 1.0),
+        ("visual_yaw_scale", 0.5, 2.0),
+        ("visual_forward_scale", 0.5, 2.0),
         ("car_width_m", 0.0, 0.3),
         ("safety_margin_m", 0.0, 0.1),
         ("bin_m", 0.005, 0.05),

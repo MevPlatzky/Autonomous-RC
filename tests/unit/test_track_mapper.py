@@ -16,8 +16,9 @@ from autonomous_rc.control.car_model import CarModel, CarParams
 from autonomous_rc.control.pid_controller import PidSpeedController
 from autonomous_rc.core.types import ControlCommand
 from autonomous_rc.mapping import MapHint, MapLog, MapState, TrackMapper, with_map_mode
-from autonomous_rc.mapping.geometry import LineSet
+from autonomous_rc.mapping.geometry import LineSet, project_border
 from autonomous_rc.mapping.road_map import ClosedLap, KeyFrame, refine_road
+from autonomous_rc.mapping.visual_odometry import Lens, VisualMotion
 from autonomous_rc.perception.overlay import OverlayRenderer
 from autonomous_rc.perception.types import LaneEstimate, TrackingStatus
 from autonomous_rc.simulation.physics import BicycleCarPhysics
@@ -495,3 +496,56 @@ def test_simulator_pipeline_shows_the_same_mini_map(cfg: AppConfig) -> None:
     changed = np.argwhere(np.any(images[0] != images[1], axis=2))
     assert len(changed) > 500
     assert changed[:, 1].min() > 0.7 * w and changed[:, 0].max() < 0.6 * h
+
+
+class TrueEyes:
+    """Stands in for VisualOdometry: reports how the car of the test world really moved."""
+
+    def __init__(self, world: World) -> None:
+        self._world = world
+        self.reset()
+
+    def reset(self) -> None:
+        self._last = self._world.pose.copy(), self._world.driven
+
+    def step(self, _image: np.ndarray) -> VisualMotion:
+        (pose, driven), (now, total) = self._last, (self._world.pose.copy(), self._world.driven)
+        self._last = now, total
+        return VisualMotion(yaw=float(pose[2] - now[2]), forward=total - driven)
+
+
+def test_motion_seen_in_the_pictures_beats_a_wrong_car_model(cfg: AppConfig) -> None:
+    """The car drives at 70 % of the modelled speed; only the pictures can know that in the first lap."""
+    closing = []
+    for eyes in (False, True):
+        world = World(cfg, speed_factor=0.7)
+        mapper = TrackMapper(cfg, synchronous=True)
+        if eyes:
+            mapper._eyes = TrueEyes(world)  # type: ignore[assignment]
+        image = np.zeros((2, 2, 3), np.uint8)
+        while world.laps < 1.6:
+            mapper.update(world.lane(), world.time, SIZE, image)
+            command = world.command()
+            mapper.note_sent(command)
+            world.drive(command)
+        assert mapper.report()["closure_pos_cm"] is not None or not eyes
+        closing.append(mapper.report())
+        if eyes:
+            assert mapper.state is MapState.LOCKED and mapper.assist_allowed
+            assert max(map(abs, world.map_error(mapper))) < 0.02
+            assert mapper.road is not None and mapper.road.length == pytest.approx(world.length, rel=0.04)
+    assert closing[1]["closure_pos_cm"] < 4.0 and abs(closing[1]["closure_scale"] - 1.0) < 0.03
+
+
+def test_visual_odometry_is_built_from_the_config(cfg: AppConfig) -> None:
+    assert TrackMapper(cfg)._eyes is None  # older configs compute the motion from the commands
+    assert TrackMapper(cfg, replace(cfg.mapping, visual_odometry=True))._eyes is not None
+
+
+def test_borders_are_projected_through_the_barrel_lens() -> None:
+    lens, height = Lens(0.51, 0.532, 0.4), 0.039
+    ahead, right = np.linspace(0.10, 0.18, 12), np.full(12, 0.06)
+    pixels = lens.pixels(right / ahead, height / ahead, 1280, 720)
+    view = project_border([tuple(p) for p in pixels], (1280, 720), 0.51, 0.532, height, 0.5, 0.4)
+    assert view.xy[:, 1] == pytest.approx(np.full(len(view), -0.06), abs=1e-3)
+    assert view.xy[:, 0] == pytest.approx(ahead[2:-2], abs=2e-3)

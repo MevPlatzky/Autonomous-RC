@@ -97,6 +97,7 @@ def project_border(
     focal_ratio: float,
     camera_height_m: float,
     max_range_m: float,
+    barrel_k1: float = 0.0,
 ) -> LineSet:
     """Ground-project one detected border (full-frame pixels) into the car frame."""
     if len(pixels) < _SMOOTH_POINTS + 3:
@@ -106,8 +107,12 @@ def project_border(
     kernel = np.ones(_SMOOTH_POINTS) / _SMOOTH_POINTS
     u = np.convolve(px[:, 0], kernel, mode="valid")
     v = np.convolve(px[:, 1], kernel, mode="valid")
-    depth = np.maximum(v - horizon_ratio * height, 1.0)
-    xy = camera_height_m * np.column_stack([focal_ratio * width / depth, (0.5 * width - u) / depth])
+    side, down = 0.5 * width - u, v - 0.5 * height
+    if barrel_k1 != 0.0:  # undo the squeezed edges (same formula as visual_odometry.Lens)
+        stretch = 1.0 + 4.0 * barrel_k1 * (side * side + down * down) / width**2
+        side, down = side * stretch, down * stretch
+    depth = np.maximum(down - (horizon_ratio - 0.5) * height, 1.0)
+    xy = camera_height_m * np.column_stack([focal_ratio * width / depth, side / depth])
     lines = LineSet.from_polyline(xy)
     return lines.take(np.hypot(xy[:, 0], xy[:, 1]) <= max_range_m)
 

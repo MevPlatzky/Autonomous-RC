@@ -125,10 +125,10 @@ def _compose_visual_frame(overlay: np.ndarray, minimap: np.ndarray) -> np.ndarra
 
 def _print_comparison_table(reports: list[EpisodeReport]) -> None:
     print(
-        "\nTrack            | Dir | Time  | Laps/Prog | Dist(m) | OffCnt/s   | Cuts | T/C/L %         | Zigzag | Score   | End"
+        "\nTrack            | Dir | Time  | Laps/Prog | Dist(m) | OffCnt/s   | Wheels/s   | Cuts | T/C/L %         | Zigzag | Score   | End"
     )
     print(
-        "-----------------+-----+-------+-----------+---------+------------+------+-----------------+--------+---------+----------"
+        "-----------------+-----+-------+-----------+---------+------------+------------+------+-----------------+--------+---------+----------"
     )
     for r in reports:
         tcl = (
@@ -140,7 +140,8 @@ def _print_comparison_table(reports: list[EpisodeReport]) -> None:
         print(
             f"{r.track:16s} | {r.direction:3s} | {r.sim_time_s:5.1f} | "
             f"{r.laps_completed} ({r.progress_laps:4.2f})  | {r.distance_m:7.2f} | "
-            f"{r.off_track_count:3d}/{r.off_track_seconds:5.2f}s | {r.shortcut_events:4d} | {tcl:15s} | "
+            f"{r.off_track_count:3d}/{r.off_track_seconds:5.2f}s | "
+            f"{r.wheel_over_line_events:3d}/{r.wheel_over_line_seconds:5.2f}s | {r.shortcut_events:4d} | {tcl:15s} | "
             f"{r.steering_zigzag:6.2f} | {r.score:7.2f} | {end}"
         )
 
