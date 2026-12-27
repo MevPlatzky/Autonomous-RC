@@ -94,6 +94,12 @@ def _map_labels(lut: np.ndarray, labels: np.ndarray) -> np.ndarray:
     return cv2.LUT(labels.astype(np.uint8), table)
 
 
+def _flatten_glare(gray: np.ndarray, ratio: float) -> np.ndarray:
+    """Cap the brightness at `ratio` times the typical road, so reflections leave no dark gaps between them."""
+    road_level = float(np.median(gray[gray.shape[0] // 3 :: 2, ::2]))
+    return np.minimum(gray, np.uint8(min(255.0, road_level * ratio)))
+
+
 def _clamp(value: float, low: float, high: float) -> float:
     """np.clip for one number (np.clip costs 10-20 us per call)."""
     return float(min(max(value, low), high))
@@ -474,6 +480,8 @@ class LaneDetector:
         if self._cfg.blur_kernel_size > 1:
             k = self._cfg.blur_kernel_size
             gray = cv2.GaussianBlur(gray, (k, k), 0)
+        if self._cfg.glare_clip_ratio > 0.0 and profile.polarity != "light_on_dark":
+            gray = _flatten_glare(gray, self._cfg.glare_clip_ratio)
 
         enhanced = self._open_gaps(cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, self._morph_kernel))
         _, binary = cv2.threshold(

@@ -12,6 +12,7 @@ import pytest
 
 from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.core.types import FramePacket
+from autonomous_rc.perception.lane_detector import _flatten_glare
 from autonomous_rc.perception import (
     AUTO_PROFILE,
     LaneDetector,
@@ -739,3 +740,20 @@ def test_a_steady_sweep_confirms_a_jump(
     detector = LaneDetector(replace(default_config.perception, confirm_sweep=sweep))
     detector._smoothed_error, detector._jump_cand_err = 0.0, 0.5
     assert detector._confirms(error) is confirmed
+
+
+def test_lamp_reflections_leave_no_dark_gaps() -> None:
+    """Bright streaks on a shiny board: the road between two of them is no dark dash. Real dashes stay."""
+    kernel = np.ones((31, 31), np.uint8)
+    glare = np.full((160, 640), 150, np.uint8)
+    for x in (280, 304, 328):
+        cv2.line(glare, (x, 20), (x - 6, 140), 250, 10)
+    dash = np.full((160, 640), 150, np.uint8)
+    cv2.line(dash, (320, 60), (320, 100), 30, 10)
+
+    def contrast(gray: np.ndarray) -> int:
+        return int(cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, kernel).max())
+
+    assert contrast(glare) == 100  # as strong as ink: the fault of the first real v8 drive
+    assert contrast(_flatten_glare(glare, 1.15)) < 25
+    assert contrast(_flatten_glare(dash, 1.15)) == contrast(dash) == 120

@@ -9,7 +9,7 @@ Four layers, from the cheapest to the most realistic. Each one catches what the 
 | 3. Simulator benchmark | Does it drive laps without leaving the lane? | nothing; the board photos are in `tracks/` | `python scripts/run_simulator.py --track all ...` |
 | 4. Hardware | Do the real car, camera and Wi-Fi behave? | the car and a person beside it | `python scripts/hardware_smoke_test.py` |
 
-There are 458 automated tests: 451 unit tests and 7 on real videos and images. Layers 1 to 3 never move a real car.
+There are 460 automated tests: 453 unit tests and 7 on real videos and images. Layers 1 to 3 never move a real car.
 
 ## 1. Unit tests
 
@@ -18,8 +18,8 @@ The network, the camera and the clock are replaced by fakes (`tests/conftest.py`
 | Area | Files (tests) | Examples of what is checked |
 |---|---|---|
 | Steering and speed | `test_pid_controller` (26) | PID arithmetic, limits, anti-windup, slowing down in turns |
-| Seeing the lane | `test_lane_detector` (65) | synthetic boards in several colours, gaps in the dashes, glare, shadows, floor beside the board |
-| Configuration | `test_config` (122) | every YAML file loads, bad values are refused, fast versions stay within the tried motor range |
+| Seeing the lane | `test_lane_detector` (66) | synthetic boards in several colours, gaps in the dashes, glare, shadows, floor beside the board |
+| Configuration | `test_config` (123) | every YAML file loads, bad values are refused, fast versions stay within the tried motor range |
 | Car protocol and safety | `test_protocol` (5), `test_physical_backend` (13), `test_rtsp_reader` (15), `test_battery` (2), `test_smoke_test_cli` (2) | packet bytes and checksum, stop on lost video or Wi-Fi, emergency stop, battery states |
 | Live driving loop | `test_run_live` (27) | starts paused, pauses when the lane is lost, order of steps in the loop |
 | Simulator | `test_simulator` (23) | the algorithm receives only the picture; physics, delay, lap counting, exits, short cuts |

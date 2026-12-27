@@ -161,6 +161,9 @@ class PerceptionConfig:
     edge_margin_ratio: float = 0.55
     edge_bias_max: float = 0.15
     # Early turn-in when the outer border crosses ahead; distances are in camera heights (~5.2 cm).
+    # Reflections of lamps on a shiny light board: everything brighter than this many times the typical road
+    # brightness is flattened, so the road between two reflections no longer looks like a dark dash. 0 = off.
+    glare_clip_ratio: float = 0.0
     turn_in_bias: float = 0.0
     turn_in_start_z: float = 4.0
     turn_in_full_z: float = 2.5
@@ -900,6 +903,9 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
     edge_bias_max = _optional_float(sec, "edge_bias_max", "perception", 0.15)
     if not (0.0 <= edge_bias_max <= 0.5):
         raise ValueError("'perception.edge_bias_max' must be in range [0, 0.5]")
+    glare_clip = _optional_float(sec, "glare_clip_ratio", "perception", 0.0)
+    if glare_clip != 0.0 and not (1.0 <= glare_clip <= 3.0):
+        raise ValueError("'perception.glare_clip_ratio' must be 0 (off) or in range [1, 3]")
     turn_in_bias = _optional_float(sec, "turn_in_bias", "perception", 0.0)
     if not (0.0 <= turn_in_bias <= 1.0):
         raise ValueError("'perception.turn_in_bias' must be in range [0, 1]")
@@ -958,6 +964,7 @@ def _parse_perception(raw: dict[str, Any]) -> PerceptionConfig:
         focal_ratio=focal_ratio,
         edge_margin_ratio=edge_margin,
         edge_bias_max=edge_bias_max,
+        glare_clip_ratio=glare_clip,
         turn_in_bias=turn_in_bias,
         turn_in_start_z=turn_in_start,
         turn_in_full_z=turn_in_full,
