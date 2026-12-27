@@ -369,6 +369,19 @@ def test_live_v8_is_v7_with_a_hairpin_rule_and_a_proven_top_speed(repo_root: Pat
     assert _byte(v8, v8.control.long_turn_speed) <= _byte(v6, v6.control.min_speed + v6.control.turn_throttle_boost)
 
 
+def test_live_v9_turns_in_like_v6_and_ignores_glare(repo_root: Path) -> None:
+    v6, v8, v9 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v6", "v8", "v9"))
+    assert (v9.steering, v9.throttle, v9.safety, v9.protocol, v9.car) == (v8.steering, v8.throttle, v8.safety, v8.protocol, v8.car)
+    old, turn_in = v6.perception, v9.perception
+    assert (turn_in.wide_entry_bias, turn_in.turn_in_bias) == (old.wide_entry_bias, old.turn_in_bias)
+    assert turn_in.glare_clip_ratio > 1.0
+    assert old.glare_clip_ratio == v8.perception.glare_clip_ratio == 0.0  # off: older versions see as before
+    assert (v9.control.min_speed, v9.control.max_speed) == (v8.control.min_speed, v8.control.max_speed)
+    sim, control = v9.simulation, v9.control
+    for degrees, bend in ((sim.left_max_steer_deg, control.plant_curvature_left), (sim.right_max_steer_deg, control.plant_curvature_right)):
+        assert math.tan(math.radians(degrees)) / sim.wheelbase_m == pytest.approx(bend, rel=0.01)
+
+
 @pytest.mark.parametrize(
     "curve",
     ["[[138, 0.0], [155, 0.4]]", "[[140, 0.0], [175, 0.7]]", "[[138, 0.0], [150, 0.5], [175, 0.4]]", "[1, 2]", "7"],

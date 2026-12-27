@@ -151,7 +151,7 @@ function chosenConfig() {
   const saved = store.get("rc-config");
   return info.configs.some(c => c.name === saved) ? saved : info.config;
 }
-const CONFIG_NOTES = { 8: "לכל לוח", 7: "הכי מהירה", 6: "מהירה וחלקה", 5: "פנייה מאוחרת" };
+const CONFIG_NOTES = { 9: "לכל לוח", 8: "לכל לוח, הקודמת", 7: "הכי מהירה", 6: "מהירה וחלקה", 5: "פנייה מאוחרת" };
 const versionOf = name => /^config\.live_v(\d+)\.yaml$/.exec(name)?.[1];
 function configLabel(name) {
   const version = versionOf(name);

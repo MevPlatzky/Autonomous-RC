@@ -278,10 +278,10 @@ def test_config_is_chosen_per_session_from_a_fixed_list(serve: Callable[..., Api
     assert info["config"] == "config.tuned.yaml"
     assert [(c["name"], c["experimental"]) for c in info["configs"]] == [
         ("config.tuned.yaml", False),  # what this server was started with
-        ("config.live_v8.yaml", True), ("config.live_v7.yaml", True), ("config.live_v6.yaml", False), ("config.live_v5.yaml", True), ("config.live_v3.yaml", False),
+        ("config.live_v9.yaml", True), ("config.live_v8.yaml", True), ("config.live_v7.yaml", True), ("config.live_v6.yaml", False), ("config.live_v5.yaml", True), ("config.live_v3.yaml", False),
     ]
     assert info["throttle"]["config.live_v6.yaml"]["max_byte"] == 175
-    assert [n for n, t in info["throttle"].items() if t["own_limit"]] == ["config.live_v8.yaml"]  # starts at 100 %
+    assert [n for n, t in info["throttle"].items() if t["own_limit"]] == ["config.live_v9.yaml", "config.live_v8.yaml"]  # start at 100 %
     for bad in ("../config.live_v3.yaml", "C:/x.yaml", "config.live_v1.yaml", 7, ["config.live_v3.yaml"]):
         assert api.post("/api/session", {**REAL, "config": bad}) == (400, {"ok": False, "error": "bad_config"})
     assert api.post("/api/session", {**REAL, "config": "config.live_v3.yaml"})[0] == 201
