@@ -1,61 +1,98 @@
 # Autonomous FPV RC Car ("The Amazing Race") — I2SE Ex4
 
-Real-time autonomous driving framework for a Wi-Fi FPV RC car. Given a live FPV video stream, the system computes normalized steering (`wheel`) and throttle (`speed`) commands with zero human-in-the-loop during the race.
+A small Wi-Fi toy car with a camera on its roof drives laps on a poster-board track by itself. A program on a PC receives the live
+picture, finds the dashed line in the middle of the lane, and sends steering (`wheel`) and throttle (`speed`) back to the car, 25 times
+a second, with nobody touching the controls.
 
----
+**The goal:** at least one lap in under 60 seconds without leaving the lane, and then as many laps as possible.
 
-## Project Status (Honest Snapshot)
+## Results
 
-| Phase | Scope | Status |
-|-------|-------|--------|
-| **Phase 0** | Reference repo recon (`reference/my-car-control`) & Spec Kit setup | Implemented |
-| **Phase 1** | Core contracts, single-source `config.yaml`, isolated UDP/RTSP/battery layer, `PhysicalCarBackend`, `VideoFileBackend`, interactive `scripts/hardware_smoke_test.py`, offline mock tests, baseline `docs/SRS.md` | **Implemented** |
-| **Phase 2** | Track-color-agnostic CV lane detection (`LaneDetector` + color sampling), discrete PID steering + adaptive speed scheduling, full-res yellow centerline overlay, dual-mode async 3-artifact `RaceRecorder` (`original.mp4`, `overlay.mp4`, `telemetry.csv`), `throttle.min_effective_byte` deadzone calibration, and `scripts/run_video_pipeline.py` | **Implemented** |
-| **Phase 3** | FPV simulator review (`docs/simulator_review.md`) & calibrated `SimulatorBackend` | Planned |
-| **Phase 4** | Automated parameter tuner, benchmarks (`docs/training_and_benchmark.md`) & full QA plan (`docs/testing_strategy.md`) | Planned |
-| **Phase 5** | Autonomous physical track trials & KISS smartphone Web UI (Binary WebSocket / FPS-capped MJPEG) | Planned |
-| **Phase 6** | Classroom lighting calibration & live demo polish | Planned |
+| Clockwise, 60 s | Real car, version 6 | Simulator, version 6 | Simulator, version 7 (experimental) |
+|---|---|---|---|
+| Board 4 (pink) | about 5.4 laps | 5.3 laps | 7.6 laps |
+| Long white board | about 5.5 laps | 6.7 laps | 10.2 laps |
+| Board 1 (white) | not driven | 5.4 laps | 7.8 laps |
+| Board 2 (white) | not driven | 5.3 laps | 7.3 laps |
+
+- Version 6 drove four full 60 s runs on the real car on 27 December 2026 without stopping. On board 4 it left the lane slightly at the
+  exit of the second hairpin.
+- Version 7 is faster, but has only been driven in the simulator so far. On board 2 it left the lane once, for half a second.
+- Counter-clockwise driving is not reliable: both versions fail on the pink board.
+
+All numbers and how they were measured: [docs/training_and_benchmark.md](docs/training_and_benchmark.md).
+
+## Try It Without a Car
+
+You need Windows, macOS or Linux with Python 3.10 or newer (tested on Windows 11 with Python 3.13).
+
+```powershell
+pip install -r requirements.txt
+python scripts/run_web.py
+```
+
+Open the `PC` address it prints, choose the simulator and a board, and press **START**. The simulated car drives with exactly the same
+program as the real one.
+
+**The board photos are not in the repository.** The simulator needs `reference/images/1.jpeg`, `2.jpeg`, `7.jpeg` and `8.jpeg` from the course
+material. Without them only the built-in dark track works, from the command line:
+
+```powershell
+python scripts/run_simulator.py --config config.live_v6.yaml --track dark_mat --direction cw --duration 60 --no-previews --show
+```
+
+## Project Status
+
+| Part | What exists | Status |
+|---|---|---|
+| Car connection | control protocol, low-delay video, automatic stop, battery estimate, `scripts/hardware_smoke_test.py` | works on the real car |
+| Seeing and driving | lane detection for any contrasting colours, PID steering, speed control, overlay | works on the real car |
+| Recording | `original.mp4`, `overlay.mp4`, `telemetry.csv` for every run | works |
+| Simulator | drives on photos of the four real boards ([review](docs/simulator_review.md)) | works |
+| Tuning and benchmark | `scripts/tune_simulator.py`, `scripts/run_simulator.py` | works |
+| Web page for PC and phone | simulator, real car, recordings | works; the lap counter and sounds are not yet tried with the real car |
+| Track map | learns the track in the first lap and draws it | drawn only; steering with it was tried only in the simulator |
+
+Known gaps: battery times are estimates, not measurements, and the light of the demo room has not been tested.
 
 ### Explicit Exclusions (Out of Scope for MVP)
 - **No Reinforcement Learning (RL / Deep RL)**: Deterministic Computer Vision (OpenCV) + Closed-Loop Control (PID) only.
 - **No Cybersecurity / Encryption / Auth**: No TLS, tokens, or packet encryption (course toy/game scope).
-- **No Final-Project Extensions**: No YOLO object detection, Optical Flow speed estimation, multi-car overtaking, top-down webcam tracking, or external traffic-light apps.
+- **No Final-Project Extensions**: No YOLO object detection, multi-car overtaking, top-down webcam tracking, or external traffic-light apps.
 
 ---
 
 ## Architecture Overview (Hexagonal / Ports & Adapters)
 
+The same detector and controller run on three interchangeable sources: a recorded video, the simulator, or the real car. For each picture:
+read it, find the lane, compute steering and speed, send the command. Drawing, recording and the web page run afterwards, so they cannot
+delay the car.
+
 ```text
-config.yaml                     # Single-source hardware, latency, safety & battery config
+config.yaml, config.live_v*.yaml   # All tunable numbers; no thresholds in the code
+sim_tracks.yaml                    # The boards of the simulator
 src/autonomous_rc/
-├── config.py                   # Typed YAML loader + strict validation
-├── core/                       # Backend-agnostic contracts (no UDP/RTSP dependencies)
-│   ├── types.py                # FramePacket, ControlCommand, BatteryLevel, VideoMetadata, CameraProfileReport
-│   └── interfaces.py           # FrameSource, Actuator, CarBackend ABCs
-├── pipeline.py                 # Backend-agnostic AutonomousPipeline orchestrator
-├── mapping/                    # Optional track map: first-lap learning, visual odometry, racing line, mini-map data
-├── perception/                 # Track-color-agnostic lane detection & full-res overlay
-│   ├── types.py                # TrackingStatus, LaneEstimate, ColorSample
-│   ├── lane_detector.py        # Downscale, ROI, Top-Hat/Black-Hat, gating, EMA/coasting, color sampling
-│   └── overlay.py              # Full-res yellow centerline + Wheel/Speed/FPS/Profile HUD
-├── control/                    # Closed-loop control
-│   └── pid_controller.py       # Discrete PID (real clamped dt, anti-windup) + adaptive cornering speed
-├── recording/                  # Non-blocking synchronized 3-artifact recorder
-│   └── race_recorder.py        # Writer-thread RaceRecorder (offline_lossless / live_drop_oldest)
-├── hardware/                   # Isolated physical RC car protocol & stream layer
-│   ├── protocol.py             # UdpTransport seam, 16-byte XOR-checksum packet, deadzone throttle mapping
-│   ├── rtsp_reader.py          # Low-latency FFmpeg options, sub-stream probing, Latest-Frame-Only grabber
-│   └── battery.py              # Discrete runtime estimator (Full / Medium / Empty) + telemetry hook
-└── backends/                   # Concrete CarBackend adapters
-    ├── physical.py             # PhysicalCarBackend (20 Hz heartbeat; neutral after a 0.3 s stall, fault after 3.5 s)
-    └── video_file.py           # VideoFileBackend (MP4 sequential playback + non-actuating command sink)
+├── config.py                      # Typed YAML loader + strict validation
+├── pipeline.py                    # AutonomousPipeline: the same loop for every backend
+├── core/                          # FramePacket, ControlCommand, and the CarBackend interface
+├── perception/                    # Lane detection, yellow line and gauges, mini-map drawing
+├── control/                       # PID steering, speed control, model of the car's delay
+├── backends/                      # Real car, video file
+├── simulation/                    # Simulator backend: physics, camera renderer, boards
+├── hardware/                      # UDP protocol, RTSP video, battery estimate
+├── mapping/                       # Track map, motion measured from pictures, lap counter
+├── recording/                     # Background writer for the three files of a run
+└── web/                           # Web server, drive session, recordings gallery, page
 scripts/
-├── hardware_smoke_test.py      # Interactive CLI smoke test, HUD, E-stop, raw MP4 clip profiler
-└── run_video_pipeline.py       # Offline video & still-image runner (--video, --dir, --image, --profile)
-tests/
-├── conftest.py                 # Offline MockUdpTransport, FakeVideoCapture, FakeClock fixtures
-├── unit/                       # Offline unit tests (no car required)
-└── integration/                # Reference 1080p MP4 playback check (skips if absent)
+├── run_web.py                     # Web page: simulator, real car, recordings
+├── run_live.py                    # Real car from the command line
+├── run_simulator.py               # Simulator and benchmark
+├── tune_simulator.py              # Automatic parameter search
+├── run_video_pipeline.py          # Recorded videos and images
+├── analyze_run.py                 # What happened in a recorded run
+├── hardware_smoke_test.py         # First check of a car
+└── calibrate_car.py               # Measure the car with raw control bytes
+tests/                             # 443 unit tests, 7 on real videos and images
 ```
 
 ---
@@ -70,7 +107,7 @@ The protocol was verified against `reference/my-car-control` (gitignored):
 
 ---
 
-## Quick Start
+## Setup and Tools
 
 ### 1. Install Dependencies
 ```powershell
@@ -81,7 +118,7 @@ pip install -r requirements.txt
 ```powershell
 pytest tests/unit tests/integration -v
 ```
-All unit tests use `MockUdpTransport`, `FakeVideoCapture`, and `FakeClock`. The integration test validates the reference 1080p MP4 if `reference/my-car-control/video/20260629103348.mp4` is present locally.
+The unit tests need no car and no videos. The integration tests use recordings from `reference/` and `runs/` and are skipped without them.
 
 ### 3. Probe Available RTSP Sub-Streams (Optional, Safe — No Drive Commands)
 After connecting to the car's Wi-Fi:
@@ -113,7 +150,7 @@ If steering or throttle moves opposite to the key pressed, press `X`, set `steer
 
 ---
 
-### 5. Run the Phase 2 Video & Image Pipeline (Offline)
+### 5. Process a Recorded Video or Image
 Process any FPV video or still track image and generate synchronized `original.mp4`, `overlay.mp4`, and `telemetry.csv` (`time,frame,wheel,speed`) under `runs/`:
 ```powershell
 python scripts/run_video_pipeline.py --list-profiles
@@ -128,10 +165,19 @@ Add `--show` for a live preview window or `--no-record` to print throughput/dete
 python scripts/run_web.py             # simulator and real car
 python scripts/run_web.py --dry-run   # real camera, but no drive command is ever sent
 ```
-Open the printed `PC` address, or the `Phone` address from a phone on the same Wi-Fi (allow Python through the Windows firewall if asked). No internet or extra packages are needed. The default config is `config.live_v6.yaml`; choose another version in the advanced panel while the car is stopped (the active one is shown at the top of the drive screen). The panel also switches the track map on and off and shows failed Wi-Fi sends.
-- **Config:** the first that exists of `config.live_v6.yaml` (see below), `config.live_v3.yaml` (tuned on the car model measured from the real run of 25 December 2026: wide turn entry, early braking), `config.live_v2.yaml`, `config.live_v1.yaml`, `config.tuned.yaml`; override with `--config`. The advanced panel offers versions 7, 6, 5 and 3. After adding a config or updating the code, restart `run_web.py`. Leave the speed cap at 100 % with the `live` configs: they drive slowly by themselves, and a cap below about 60 % can stall the real car in turns. `config.live_v4.yaml` (experimental, not yet driven on the real car, never the default) allows more throttle on straights: its 100 % is byte 175, so its slider starts at 45 % (byte 155), then 73 % (165) and 100 % (175). The cap only cuts off, turns keep their throttle. `config.live_v5.yaml` (experimental, not yet driven on the real car, never the default) has the speeds of `live_v3` but starts turns later: an overhead film of the real run of 27 December 2026 showed `live_v3` cutting over the inner line at both hairpins, because the camera sits 2.5 cm in front of the axle. In the simulator with the car measured from that film, no wheel touches a line on the pink board clockwise; the tight board `white_70x100_b` and counter-clockwise driving still fail.
-- **Version 6** (`config.live_v6.yaml`, the default): driven for four full 60 s runs on the real car on 27 December 2026, about 5.4 laps on board 4 and 5.5 on the long white board, without a stop; on board 4 it left the lane slightly at the exit of the second hairpin. Calmer steering that looks 20 cm ahead, turns at byte 152 instead of 149 and straights up to byte 160. In 32 simulated clockwise runs over four boards, with noise, extra delay, and a faster, slower or weaker-steering car, it drove 5.5 laps in 60 s on average against 3.1 for version 5 and never lost the track, but it passes closer to the lines (on board 1 the wheels cross them), and counter-clockwise it still leaves the lane on boards 1, 2 and 4. Its slider starts at 45 % (byte 155); 60 % (byte 160) is its full speed.
-- **Version 7** (`config.live_v7.yaml`, experimental, not yet driven on the real car, never the default): turns at up to byte 157 and straights at up to byte 164, and a detector that keeps up with them (it no longer joins dashes into a false border, nor rejects a lane that sweeps quickly across the picture). In 36 simulated clockwise runs over four boards, with noise, more or less delay, and a faster, slower, weaker-steering or badly trimmed car, it drove 8.1 laps per minute on average against 6.1 for version 6 in the same runs. It never touched a line on the long board, but it still crosses the inner line on `white_70x100_b`, as version 6 does, and counter-clockwise it fails on the pink board and on `white_70x100_a`: use it clockwise only. Raise its slider in steps: 45 % (byte 155), 55 % (byte 158), then 100 %.
+Open the printed `PC` address, or the `Phone` address from a phone on the same Wi-Fi (allow Python through the Windows firewall if asked). No internet or extra packages are needed. The default config is `config.live_v6.yaml`, otherwise the newest proven one that exists; choose another version in the advanced panel while the car is stopped (the active one is shown at the top of the drive screen). The panel also switches the track map on and off and shows failed Wi-Fi sends.
+- **Speed limit (slider):** it cuts the throttle off and does not scale it, so turns keep their throttle until the limit is below what they need. 100 % is byte 175 for versions 4, 6 and 7, and their slider starts at 45 % (byte 155). Leave it at 100 % for versions 1, 2, 3 and 5: they are slow by themselves, and below about 60 % the real car can stall in turns.
+- **Versions:** the advanced panel offers 7, 6, 5 and 3. `--config` selects any file. After adding a config or updating the code, restart `run_web.py`.
+
+| Config | Turns / straights, highest byte | What it is | Real car |
+|---|---|---|---|
+| `config.live_v7.yaml` | 157 / 164 | v6 with a detector that keeps up with higher speed; braking by the distance it sees. **Clockwise only.** Raise the slider in steps: 45 %, 55 %, 100 % | not yet |
+| `config.live_v6.yaml` (default) | 152 / 160 | calm steering that looks 20 cm ahead; full speed from 60 % on the slider | four full runs, 27 Dec 2026 |
+| `config.live_v5.yaml` | 149 / 149 | v3 with later turn-in, because v3 cut over the inner line at both hairpins | three runs of 50 to 60 s, 27 Dec 2026 |
+| `config.live_v4.yaml` | 149 / 175 | v3 with more throttle on straights | not driven |
+| `config.live_v3.yaml` | 149 / 149 | wide turn entry, early braking | three full runs and shorter ones |
+| `config.live_v1.yaml`, `config.live_v2.yaml`, `config.tuned.yaml` | up to 148 (v1, v2) | older versions, kept to look at old runs | v2: one full run |
+
 - **Board numbers:** the simulator tracks carry the numbers written on the boards: 1 (`white_70x100_b`), 2 (`white_70x100_a`), 4 (`pink_70x100`); `--track 1` works too. The long white board has no number.
 - **Board colour:** detected automatically; there is nothing to choose.
 - **Keys:** `SPACE` start/pause, `X` ESTOP, `+`/`-` speed cap. Leaving the cockpit stops the car.
@@ -154,6 +200,9 @@ Prints lane state shares, frame rate and stalls, Wi-Fi send failures, how long t
 - **Overhead video:** put it in the run folder as `overhead.mp4` (or `.mov`, ...) and its frames appear below the car view. The sync is an estimate from the first motion; correct it with `--overhead-offset SECONDS` (overhead time minus telemetry time).
 
 ## Key Documentation
-- Baseline Software Requirements Specification: [docs/SRS.md](docs/SRS.md)
-- Phase 1 Spec Kit Artifacts: [specs/001-foundation-smoke-test/](specs/001-foundation-smoke-test/)
-- Phase 2 Spec Kit Artifacts: [specs/002-cv-pid-overlay-recorder/](specs/002-cv-pid-overlay-recorder/)
+- Requirements: [docs/SRS.md](docs/SRS.md)
+- Why this simulator: [docs/simulator_review.md](docs/simulator_review.md)
+- Tuning method and all results: [docs/training_and_benchmark.md](docs/training_and_benchmark.md)
+- What is tested and how: [docs/testing_strategy.md](docs/testing_strategy.md)
+- Demo day, step by step (Hebrew): [docs/demo_guide_he.md](docs/demo_guide_he.md)
+- Early design documents (24 December 2026): [specs/001-foundation-smoke-test/](specs/001-foundation-smoke-test/), [specs/002-cv-pid-overlay-recorder/](specs/002-cv-pid-overlay-recorder/)
