@@ -319,7 +319,6 @@ mapping:
   visual_forward_scale: 1.06
 # Traffic rules above lane keeping. All distances are from the camera. See docs/final_project/plan.md.
 behavior:
-  enabled: true
   lane_offset_m: 0.05   # the right lane of a 20 cm road; 0 = on the middle line, as in the races
   half_road_m: 0.10
   may_cross_line: true

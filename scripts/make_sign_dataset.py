@@ -1,7 +1,7 @@
 """Make training pictures for a YOLO sign detector from the user's own signs and films of the real car.
 
 python scripts/make_sign_dataset.py --signs my_signs --films runs/live_*/original.mp4 --count 3000 --out datasets/signs
-yolo detect train model=yolo26n.pt data=datasets/signs/data.yaml imgsz=960 epochs=60        (on the computer with the GPU)
+yolo detect train model=yolo26n.pt data=datasets/signs/data.yaml imgsz=960 epochs=60 fliplr=0    (on the computer with the GPU)
 
 Without --signs the drawn signs of the simulator are used. Whole films go either to training or to validation,
 so the score is measured in a room the network has not seen. A test on pictures of the real signs is still needed.

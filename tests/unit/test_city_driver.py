@@ -163,6 +163,5 @@ def test_behavior_section_is_checked(tmp_path) -> None:
         load_config(path)
 
 
-def test_races_have_no_city_rules() -> None:
-    assert load_config("config.live_v6.yaml").behavior.enabled is False
+def test_the_race_config_cannot_drive_backwards() -> None:
     assert load_config("config.live_v6.yaml").throttle.allow_reverse is False

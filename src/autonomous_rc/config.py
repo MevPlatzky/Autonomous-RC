@@ -371,9 +371,9 @@ class MappingConfig:
 
 @dataclass(frozen=True)
 class BehaviorConfig:
-    """Traffic rules above lane keeping (behavior.CityDriver). Off unless the config enables it."""
+    """Traffic rules above lane keeping (behavior.CityDriver). They act only where a program hands a CityDriver to the pipeline;
+    today that is scripts/run_city.py, never the real car."""
 
-    enabled: bool = False
     lane_offset_m: float = 0.0  # where to drive, from the middle line; > 0 is the right lane
     half_road_m: float = 0.10  # middle line to the solid line
     car_width_m: float = 0.04

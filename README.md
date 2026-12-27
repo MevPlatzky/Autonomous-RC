@@ -78,6 +78,7 @@ Every run is recorded and can be replayed in the browser, next to a film from ab
 | [Tuning and benchmark](docs/training_and_benchmark.md) | how the parameters were found, all results |
 | [Testing](docs/testing_strategy.md) | what is tested and what is not |
 | [Requirements (SRS)](docs/SRS.md) | what the system must do |
+| [Final project](docs/final_project/plan.md) | the next stage, a small city: traffic rules, junctions and parking, so far only in the simulator |
 | [Simulator review](docs/simulator_review.md) | why we built our own simulator |
 | [Demo day guide](docs/demo_guide_he.md) | step by step, in Hebrew |
 
