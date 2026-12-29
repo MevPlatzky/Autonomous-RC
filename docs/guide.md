@@ -1,6 +1,6 @@
 # Guide: Every Tool in Detail
 
-The short version is in the [README](../README.md).
+The short version is in the [README](../README.md), and the reasons behind the structure are in the [design](design.md).
 
 - [Project status](#project-status)
 - [Architecture](#architecture-overview-hexagonal--ports--adapters)

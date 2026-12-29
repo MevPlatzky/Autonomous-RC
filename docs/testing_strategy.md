@@ -10,6 +10,10 @@ Four layers, from the cheapest to the most realistic. Each one catches what the 
 | 4. Hardware | Do the real car, camera and Wi-Fi behave? | the car and a person beside it | `python scripts/hardware_smoke_test.py` |
 
 There are 462 automated tests: 455 unit tests and 7 on real videos and images. Layers 1 to 3 never move a real car.
+Which test proves which requirement is listed in the [traceability table](SRS.md#7-traceability).
+
+**Start:** the program starts and its settings load. **Done:** all automated tests pass, the simulator benchmark shows no exit on the board concerned, and every
+gap is written down in section 5. On GitHub the automated tests run on every push, with Python 3.11 and 3.13 on Windows.
 
 ## 1. Unit tests
 

@@ -3,7 +3,7 @@
 **[קראו בעברית](README.he.md)**
 
 [![Watch the video: the driving screen next to the car filmed from above](docs/images/video_en.jpg)](https://youtu.be/wSYryuDO50Y)
-*Click to watch (2:15, with sound). Two real 60-second runs, one after the other: 5 laps on board 4, then 6 laps on a simpler pink board.
+*Click to watch (2:15, with sound). Two real 60-second runs, one after the other: 5 laps on board 4, then 6 laps on a simpler pink board, filmed live at the class race.
 Left: the driving screen. Right: the same run from above. The screen is a replay of the recorded run, with the steering, speed and lap times measured in it.*
 
 A small Wi-Fi toy car with a camera drives laps on a poster-board track by itself. A program on the PC looks at the live picture, finds the
@@ -65,7 +65,7 @@ The same program drives the real car and our simulator, so new settings are tune
 
 ## Run It
 
-You need Python 3.10 or newer. We built and tested it on Windows 11.
+You need Python 3.11 or newer. We built and tested it on Windows 11.
 
 ```powershell
 git clone https://github.com/MevPlatzky/Autonomous-RC.git
@@ -95,6 +95,24 @@ Every run is recorded and can be replayed in the browser, next to a film from ab
 ![Replay of a real run on the long white board, 6 laps in 60 seconds](docs/images/web_replay.jpg)
 *A real run with driving version 7: the car's camera, the film from above, lap times, speed and steering.*
 
+## What We Learned
+
+- **Measure the car first.** Our first simulator assumed a delay of 0.08 seconds; films of the real car showed about three times as much. Settings became
+  useful on the real car only after the simulator had the measured delay, speed and turning circle.
+- **Look farther ahead and steer more gently.** Early versions swung from side to side. Looking 20 cm ahead instead of 12 and weaker steering made version 6
+  calmer and faster.
+- **Contrast beats colour.** The same program drove on white and on pink boards without any change.
+- **The simulator chooses, the real car decides.** Version 7 was much faster in the simulator but left the lane on a board with hairpin turns, so version 6 stayed the default.
+- **Still open:** driving counter-clockwise is not reliable, one room with strong lamps made the car lose the line, and the battery display is only an estimate.
+
+## Run the Tests
+
+```powershell
+python scripts/run_tests.py
+```
+
+It takes about a minute and needs no car. Tests on the course films are skipped when the films are missing.
+
 ## More
 
 | Document | What is in it |
@@ -103,8 +121,12 @@ Every run is recorded and can be replayed in the browser, next to a film from ab
 | [Records](docs/records.md) | the best real and simulated drives on each board |
 | [Tuning and benchmark](docs/training_and_benchmark.md) | how the parameters were found, all results |
 | [Testing](docs/testing_strategy.md) | what is tested and what is not |
-| [Requirements (SRS)](docs/SRS.md) | what the system must do |
+| [Requirements (SRS)](docs/SRS.md) | what the system must do, use cases, and the proof for each requirement |
+| [Design](docs/design.md) | parts, decisions, rejected options and risks |
+| [Hardware](docs/hardware.md) | what we measured on the car, the camera and the tracks |
 | [Simulator review](docs/simulator_review.md) | why we built our own simulator |
 | [Demo day guide](docs/demo_guide_he.md) | step by step, in Hebrew |
 
 Built for the course *Introduction to Software Engineering*, exercise 4.
+
+This project has no open licence. You are welcome to read the code; please ask us before using it, by opening an issue.
