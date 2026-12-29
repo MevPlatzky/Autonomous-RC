@@ -20,6 +20,9 @@ dashed line, and steers the car about 25 times a second. Nobody touches the cont
 *A real run. Left: what the car sees, with the detected line in yellow and the learned map. Right: the same moment from above.
 The current version drew the markings on the recorded film.*
 
+**[Download the files of a full real run](https://drive.google.com/drive/folders/1oQtg_ZSyH5kcXrpo6jcpEKZP-GmFD_Ci)** (Google Drive): the original video, the video with the detected line, steering and speed,
+the table `time,frame,wheel,speed`, and a film from above. The two car videos play a little too fast, about 51 seconds instead of 60. The right times are in the table.
+
 ## The Task
 
 **Problem:** drive a small car around a track using only its own camera. The program does not know the shape of the track or its colours in
