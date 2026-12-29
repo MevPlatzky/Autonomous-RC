@@ -7,11 +7,18 @@
 Left: the driving screen. Right: the same run from above. The screen is a replay of the recorded run, with the steering, speed and lap times measured in it.*
 
 A small Wi-Fi toy car with a camera drives laps on a poster-board track by itself. A program on the PC looks at the live picture, finds the
-dashed line, and steers the car about 25 times a second. Nobody touches the controls.
+dashed line, and steers the car about 25 times a second. Nobody touches the controls, and there is no neural network.
+
+**You can try it without a car:** the simulator drives on photos of our real tracks. [Run it](#run-it)
+
+![The driving screen while the simulator drives: steering, camera with the detected line, learned map, speed and laps](docs/images/web_drive.webp)
+*The driving screen, here with the simulator: steering, the camera with the detected line and the learned map, speed, laps and time. The app is in Hebrew.*
+
+## On the Real Car
 
 ![Real run on board 4: the car's camera with the detected lane, and the same moment from above](docs/images/real_board4.jpg)
 *A real run. Left: what the car sees, with the detected line in yellow and the learned map. Right: the same moment from above.
-In all real-run pictures here, the current version drew the markings on the recorded film.*
+The current version drew the markings on the recorded film.*
 
 ## The Task
 
@@ -42,32 +49,51 @@ from above. In another drive on board 4 the car left the lane once, for a moment
 2. **Decide:** a PID controller turns the distance from the line into steering, and slows down before turns.
 3. **Drive:** send the command to the car over Wi-Fi. If the picture stops for 0.3 seconds, the car stops.
 
-The same program drives the real car and our simulator, so new settings are tuned and tested in the simulator first.
+```mermaid
+flowchart LR
+    S[Simulator] --> D
+    C[Real car: camera] --> D
+    V[Recorded video] --> D
+    D[Find the lane] --> P[PID: steering and speed]
+    P --> A[Car or simulator]
+    P -.-> R[Recording: two videos and a table]
+    P -.-> W[Web page on PC and phone]
+```
+
+The same program drives the real car and our simulator, so new settings are tuned and tested in the simulator first. Recording and the web page
+(dotted) run beside the driving and never hold it up. [More about the structure](docs/guide.md#architecture-overview-hexagonal--ports--adapters)
 
 ## Run It
 
-You need Python 3.10 or newer.
+You need Python 3.10 or newer. We built and tested it on Windows 11.
 
 ```powershell
+git clone https://github.com/MevPlatzky/Autonomous-RC.git
+cd Autonomous-RC
 pip install -r requirements.txt
 python scripts/run_web.py
 ```
 
 Open the address it prints, on the PC or on a phone in the same Wi-Fi. Choose the simulator or the real car and press **START**.
 
-| Home | New drive |
+| 1. Home | 2. New drive |
 |---|---|
-| ![Home screen](docs/images/web_home.jpg) | ![Choosing the car, the board and the top speed](docs/images/web_setup.jpg) |
+| ![Home screen](docs/images/web_home.jpg) | ![Choosing the car, the board, the direction and the top speed](docs/images/web_setup.jpg) |
+| **3. Start on green** | **4. Result after 60 seconds** |
+| ![Traffic light before the start](docs/images/web_start.jpg) | ![Five laps in 60 seconds, with the time of each lap](docs/images/web_finish.jpg) |
 
-![Driving screen, here with the simulator](docs/images/web_drive.jpg)
-*The driving screen, here with the simulator: steering, camera with the detected line and the map, speed, lap and time. The app is in Hebrew.*
-
+- **Simulator:** works right away, with no car. It drives on photos of four boards, which are in [`tracks/`](tracks).
 - **Real car:** first join the car's Wi-Fi (`FPV-...`). Keep a finger on **ESTOP** (`X`).
-- **Simulator:** works right away, with no car. It drives on photos of our four boards, which are in [`tracks/`](tracks).
+- **Settings:** every driving version is one file in [`configs/`](configs).
+
+The same page in the size of a phone:
+
+![Driving screen in phone size](docs/images/web_phone.jpg)
 
 Every run is recorded and can be replayed in the browser, next to a film from above:
 
-![Replay of a real run in the browser](docs/images/web_replay.jpg)
+![Replay of a real run on the long white board, 6 laps in 60 seconds](docs/images/web_replay.jpg)
+*A real run with driving version 7: the car's camera, the film from above, lap times, speed and steering.*
 
 ## More
 
@@ -81,4 +107,4 @@ Every run is recorded and can be replayed in the browser, next to a film from ab
 | [Simulator review](docs/simulator_review.md) | why we built our own simulator |
 | [Demo day guide](docs/demo_guide_he.md) | step by step, in Hebrew |
 
-Built for the course *Introduction to Software Engineering*, exercise 4. It uses computer vision and classic control, with no neural network.
+Built for the course *Introduction to Software Engineering*, exercise 4.
