@@ -1060,6 +1060,8 @@ def test_bad_overhead_uploads_leave_nothing_behind(
     assert _upload(api, film, Host="evil.example")[0] == 403
     assert _upload(api, film, **{"X-RC-Client": ""})[0] == 403
     assert _upload(api, film, **{"Content-Type": "text/plain"})[0] == 403
+    # The reason must also arrive when the film is much bigger than what fits in the network buffers.
+    assert _upload(api, bytes(20_000_000), **{"X-RC-Client": ""}) == (403, {"ok": False, "error": "bad_client"})
     assert _upload(api, b"not a video" * 999) == (415, {"ok": False, "error": "unreadable_video"})
     assert _upload(api, b"")[1]["error"] == "empty_file"
     head = f"POST /api/runs/{RUN}/overhead?ext=mp4 HTTP/1.1\r\nHost: 127.0.0.1\r\nX-RC-Client: {CLIENT}\r\n"

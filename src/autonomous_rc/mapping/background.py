@@ -50,6 +50,8 @@ class BackgroundMapper:
         self.failed = False
         context = mp.get_context("spawn")
         self._inbox: Any = context.Queue()
+        # Pictures that the process never took must not keep the program open when it ends.
+        self._inbox.cancel_join_thread()
         self._outbox: Any = context.Queue()
         self._waiting = context.Semaphore(_QUEUE_FRAMES)
         self._process = context.Process(

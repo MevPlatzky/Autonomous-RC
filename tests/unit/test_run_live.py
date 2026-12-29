@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from dataclasses import replace
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
 import sys
 import time
 from typing import Any
@@ -458,6 +460,31 @@ def test_a_slow_map_process_skips_pictures_instead_of_waiting(repo_root: Path) -
         assert mapper.skipped >= 10
     finally:
         mapper.close()
+
+
+def test_the_program_ends_even_if_the_map_process_never_took_the_pictures(repo_root: Path, tmp_path: Path) -> None:
+    script = tmp_path / "ends.py"
+    script.write_text(
+        """
+import sys
+import numpy as np
+from autonomous_rc.config import load_config
+from autonomous_rc.mapping import BackgroundMapper, with_map_mode
+
+if __name__ == "__main__":
+    mapper = BackgroundMapper(with_map_mode(load_config(sys.argv[1]), "show"))
+    mapper._starter.join()
+    for _ in range(6):
+        mapper._inbox.put(("frame", np.zeros((360, 640, 3), np.uint8), None))
+    mapper.close()
+""",
+        encoding="utf-8",
+    )
+    done = subprocess.run(
+        [sys.executable, str(script), str(repo_root / "configs/config.live_v5.yaml")],
+        env={**os.environ, "PYTHONPATH": str(repo_root / "src")}, timeout=60, check=False,
+    )
+    assert done.returncode == 0
 
 
 @pytest.mark.parametrize(("mode", "expected"), [("show", ["send", "map"]), ("assist", ["map", "send"])])

@@ -404,13 +404,14 @@ class Handler(BaseHTTPRequestHandler):
             return data
 
         try:
+            length = self.headers.get("Content-Length", "")
+            known = re.fullmatch(r"[0-9]{1,18}", length) is not None
+            left = int(length) if known else 0
             refused = self._refusal("application/octet-stream")
             if refused is not None:
                 raise UploadError(refused, 403)
-            length = self.headers.get("Content-Length", "")
-            if not re.fullmatch(r"[0-9]{1,18}", length):
+            if not known:
                 raise UploadError("length_required", 411)
-            left = int(length)
             self.connection.settimeout(UPLOAD_TIMEOUT_S)
             ext = parse_qs(urlsplit(self.path).query).get("ext", [""])[-1]
             file = self.server.gallery.attach_overhead(name, ext, left, read)
