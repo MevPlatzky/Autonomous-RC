@@ -1,4 +1,4 @@
-# Single-source configuration for I2SE Ex4: Autonomous FPV RC Car (Phase 2)
+# Single-source configuration for the autonomous RC car
 
 car:
   ip: "172.16.11.1"

@@ -107,7 +107,8 @@ class WebServer(ThreadingHTTPServer):
             LOG.exception("request from %s failed", client_address)
 
     def hero(self) -> Path | None:
-        return next((p for n in HERO_NAMES if (p := self.assets_dir / n).is_file()), None)
+        """Picture of the home screen: an own one in assets/ wins over the one that comes with the program."""
+        return next((p for folder in (self.assets_dir, STATIC_DIR) for n in HERO_NAMES if (p := folder / n).is_file()), None)
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -175,7 +176,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/state":
             return self._json(self._state())
         if path == "/api/events":
-            return self._stream(self._events)
+            return self._stream(lambda: self._events(query.get("client", "")))
         if path == "/stream/live":
             return self._stream(lambda: self._live(query))
         if path == "/stream/drive":
@@ -257,8 +258,12 @@ class Handler(BaseHTTPRequestHandler):
         finally:
             self.server.stream_slots.release()
 
-    def _events(self) -> None:
+    def _events(self, client: str) -> None:
         self._start_stream("text/event-stream; charset=utf-8")
+        with self.server.manager.page_open(client):
+            self._send_events()
+
+    def _send_events(self) -> None:
         last: Any = None
         sent_at = 0.0
         while True:

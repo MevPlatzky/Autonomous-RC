@@ -9,8 +9,9 @@ HTTP threads   : submit() small requests, beat() heartbeats, estop(). estop() is
 
 from __future__ import annotations
 
-from collections import deque
-from collections.abc import Callable
+from collections import Counter, deque
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 import ctypes
 from dataclasses import dataclass, field
 import importlib.util
@@ -34,9 +35,11 @@ from autonomous_rc.web.sim_live import SimulatorLiveBackend
 
 LOG = logging.getLogger(__name__)
 REPO_ROOT = Path(__file__).resolve().parents[3]
+CONFIG_DIR = REPO_ROOT / "configs"
 RACE_SECONDS = 60.0
 REAL_DEADMAN_S = 2.0
 SIM_DEADMAN_S = 10.0  # no safety role: only stops a forgotten simulation from burning CPU
+OWNER_GONE_S = 20.0  # no sign of the driving page for this long: it was closed or lost, so the drive ends
 RECORD_TAIL_S = 1.5  # keep filming briefly after a stop, to see why the lane was lost
 MAX_STOP_EVENTS = 50
 MIN_LAP_S = 4.0  # the LAP button and the camera may both report one lap; no car here is that fast
@@ -87,7 +90,7 @@ def load_run_live() -> ModuleType:
     return module
 
 
-def default_config_path(root: Path = REPO_ROOT) -> Path:
+def default_config_path(root: Path = CONFIG_DIR) -> Path:
     """The first file of DEFAULT_CONFIGS that exists."""
     return next((root / n for n in DEFAULT_CONFIGS if (root / n).is_file()), root / DEFAULT_CONFIGS[-1])
 
@@ -210,6 +213,10 @@ class DriveSession:
     @property
     def alive(self) -> bool:
         return self._thread.is_alive()
+
+    @property
+    def last_beat(self) -> float:
+        return self._beat
 
     def snapshot(self) -> dict[str, Any]:
         snap = self._snapshot
@@ -745,6 +752,7 @@ class SessionManager:
         self._current: DriveSession | None = None
         self._closing: list[DriveSession] = []
         self._shut_down = False
+        self._pages: Counter[str] = Counter()  # open event streams per browser
 
     @property
     def config_path(self) -> Path:
@@ -753,7 +761,7 @@ class SessionManager:
     def configs(self) -> list[dict[str, Any]]:
         """Configs a browser may choose from: the default one, then the known files that exist."""
         default = self.config_path.name
-        names = [n for n in CONFIG_CHOICES if n == default or (REPO_ROOT / n).is_file()]
+        names = [n for n in CONFIG_CHOICES if n == default or (CONFIG_DIR / n).is_file()]
         if default not in names:  # started with --config some_other.yaml
             names.insert(0, default)
         return [{"name": n, "experimental": CONFIG_CHOICES.get(n, False)} for n in names]
@@ -780,7 +788,7 @@ class SessionManager:
             return self.config_path
         if name not in [c["name"] for c in self.configs()]:
             raise SessionError("bad_config", 400)
-        return REPO_ROOT / str(name)
+        return CONFIG_DIR / str(name)
 
     @property
     def current(self) -> DriveSession | None:
@@ -837,10 +845,44 @@ class SessionManager:
             )
             self._current = session
             session.start_thread()
+            threading.Thread(target=self._end_when_abandoned, args=(session,), name="drive-owner", daemon=True).start()
             return session
 
-    def close(self, wait_s: float = 1.5) -> None:
+    @contextmanager
+    def page_open(self, client: str) -> Iterator[None]:
+        """Held while a browser listens to the events, which it does as long as its drive page is open."""
         with self._lock:
+            self._pages[client] += 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._pages[client] -= 1
+                if not self._pages[client]:
+                    del self._pages[client]
+
+    def _end_when_abandoned(self, session: DriveSession) -> None:
+        """Close the session when its page disappeared without saying so (crash, dead phone, lost Wi-Fi).
+
+        An open event stream counts, not only heartbeats: browsers slow down the timers of a hidden tab.
+        """
+        seen = time.monotonic()
+        while self._current is session and session.alive:
+            time.sleep(0.25)
+            now = time.monotonic()
+            with self._lock:
+                here = self._pages[session.owner] > 0
+            seen = now if here else max(seen, session.last_beat)
+            if now - seen > OWNER_GONE_S:
+                LOG.warning("the page of this drive is gone, closing the drive")
+                self.close(only=session)
+                return
+
+    def close(self, wait_s: float = 1.5, *, only: DriveSession | None = None) -> None:
+        """End the current session. With `only`, do nothing if another one has replaced it."""
+        with self._lock:
+            if only is not None and self._current is not only:
+                return
             session, self._current = self._current, None
             if session is not None:
                 self._closing.append(session)

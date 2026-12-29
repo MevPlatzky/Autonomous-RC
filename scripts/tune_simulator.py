@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import Executor, ProcessPoolExecutor
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
+import os
 from pathlib import Path
 import sys
 import time
 from typing import Any
 
+import cv2
 import numpy as np
 import yaml
 
@@ -138,6 +142,39 @@ _COORD_STEPS: tuple[tuple[str, tuple[float, ...]], ...] = (
 )
 
 
+_worker_worlds: dict[tuple[str, str], TrackWorld] = {}
+
+
+def _init_worker(worlds: dict[tuple[str, str], TrackWorld]) -> None:
+    """Hand the boards to a worker process once, not with every drive."""
+    cv2.setNumThreads(1)
+    _worker_worlds.update(worlds)
+
+
+def _drive_in_worker(cfg: AppConfig, name: str, direction: str, seed: int, randomize: bool) -> EpisodeReport:
+    return _drive(cfg, _worker_worlds[(name, direction)], name, direction, seed, randomize)
+
+
+def _drive(cfg: AppConfig, world: TrackWorld, name: str, direction: str, seed: int, randomize: bool) -> EpisodeReport:
+    """One simulated drive on one board in one direction."""
+    detector = LaneDetector(cfg.perception, profile_name=world.default_profile)
+    controller = PidSpeedController(cfg.control)
+    renderer = OverlayRenderer(cfg.overlay)
+    pipeline = AutonomousPipeline(detector, controller, renderer)
+    with SimulatorBackend(
+        cfg,
+        track_name=name,
+        direction=direction,
+        track=world,
+        seed=seed,
+        randomize=randomize,
+    ) as backend:
+        t0 = time.perf_counter()
+        summary = pipeline.run(backend, recorder=None, source_path=f"sim://{name}")
+        wall_s = time.perf_counter() - t0
+        return backend.build_report(pipeline_summary=summary, wall_time_s=wall_s)
+
+
 def _evaluate_suite(
     base_cfg: AppConfig,
     params: TunableParams,
@@ -150,7 +187,9 @@ def _evaluate_suite(
     seed: int,
     randomize: bool,
     early_skip_cw_below: float | None = None,
+    pool: Executor | None = None,
 ) -> tuple[float, dict[tuple[str, str], EpisodeReport]]:
+    """Score one candidate on every board and direction; with a pool the drives run at the same time."""
     cand_cfg = params.apply_to(base_cfg)
     cand_cfg = replace(
         cand_cfg,
@@ -163,29 +202,25 @@ def _evaluate_suite(
         ),
     )
 
+    futures = {}
+    if pool is not None:
+        futures = {
+            (name, d): pool.submit(_drive_in_worker, cand_cfg, name, d, seed, randomize)
+            for d in directions
+            for name in track_names
+        }
+
     reports: dict[tuple[str, str], EpisodeReport] = {}
     dir_means: dict[str, float] = {}
     for d_idx, direction in enumerate(directions):
         scores: list[float] = []
         for name in track_names:
-            world = worlds[(name, direction)]
-            detector = LaneDetector(cand_cfg.perception, profile_name=world.default_profile)
-            controller = PidSpeedController(cand_cfg.control)
-            renderer = OverlayRenderer(cand_cfg.overlay)
-            pipeline = AutonomousPipeline(detector, controller, renderer)
-            with SimulatorBackend(
-                cand_cfg,
-                track_name=name,
-                direction=direction,
-                track=world,
-                seed=seed,
-                randomize=randomize,
-            ) as backend:
-                t0 = time.perf_counter()
-                summary = pipeline.run(backend, recorder=None, source_path=f"sim://{name}")
-                wall_s = time.perf_counter() - t0
-                rep = backend.build_report(pipeline_summary=summary, wall_time_s=wall_s)
-            reports[(name, direction)] = rep
+            key = (name, direction)
+            if pool is not None:
+                rep = futures[key].result()
+            else:
+                rep = _drive(cand_cfg, worlds[key], name, direction, seed, randomize)
+            reports[key] = rep
             scores.append(rep.score)
         dir_means[direction] = float(sum(scores) / len(scores))
         if (
@@ -195,6 +230,8 @@ def _evaluate_suite(
             and early_skip_cw_below is not None
             and dir_means["cw"] < early_skip_cw_below
         ):
+            for future in futures.values():
+                future.cancel()
             return dir_means["cw"] - 100.0, reports
 
     if "cw" in dir_means and "ccw" in dir_means:
@@ -264,8 +301,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Competition Auto-Tuner over all 4 real poster boards (CW + CCW)."
     )
-    parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Base config.yaml path.")
-    parser.add_argument("--output", type=Path, default=Path("config.tuned.yaml"), help="Output tuned YAML path.")
+    parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"), help="Base config.yaml path.")
+    parser.add_argument("--output", type=Path, default=Path("configs/config.tuned.yaml"), help="Output tuned YAML path.")
     parser.add_argument("--tracks", nargs="+", default=None, help="Track names (default: all primary real tracks).")
     parser.add_argument("--directions", nargs="+", choices=("cw", "ccw"), default=["cw", "ccw"])
     parser.add_argument("--screen-duration", type=float, default=18.0, help="Fast screening duration (s).")
@@ -274,6 +311,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed.")
     parser.add_argument("--coord-passes", type=int, default=1, help="Coordinate ascent passes.")
     parser.add_argument("--random-trials", type=int, default=16, help="Random local search trials.")
+    parser.add_argument(
+        "--jobs",
+        type=int,
+        default=max(1, (os.cpu_count() or 2) // 2),
+        help="Drives at the same time, at most one per board and direction (default: half the threads).",
+    )
     parser.add_argument("--no-randomize", action="store_true", help="Disable light domain randomization.")
     return parser
 
@@ -281,6 +324,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.jobs < 1:
+        parser.error("--jobs must be at least 1")
 
     try:
         base_cfg = load_config(args.config)
@@ -304,6 +349,22 @@ def main(argv: list[str] | None = None) -> int:
         for name in track_names
         for d in directions
     }
+    jobs = min(args.jobs, len(worlds))
+    workers = ProcessPoolExecutor(jobs, initializer=_init_worker, initargs=(worlds,)) if jobs > 1 else nullcontext()
+    with workers as pool:
+        return _tune(args, base_cfg, worlds, track_names, directions, randomize, pool)
+
+
+def _tune(
+    args: argparse.Namespace,
+    base_cfg: AppConfig,
+    worlds: dict[tuple[str, str], TrackWorld],
+    track_names: list[str],
+    directions: list[str],
+    randomize: bool,
+    pool: Executor | None,
+) -> int:
+    """Search, export the best values and compare them with the start values."""
     rng = np.random.default_rng(args.seed)
 
     t_start = time.perf_counter()
@@ -321,6 +382,7 @@ def main(argv: list[str] | None = None) -> int:
         latency_frames=args.latency_frames,
         seed=args.seed,
         randomize=randomize,
+        pool=pool,
     )
     eval_count += 1
     best_cw = (
@@ -343,6 +405,7 @@ def main(argv: list[str] | None = None) -> int:
             latency_frames=args.latency_frames,
             seed=args.seed,
             randomize=randomize,
+            pool=pool,
         )
         eval_count += 1
         print(f"[warm] {label:22s}: screen_obj={score:.1f}", flush=True)
@@ -371,6 +434,7 @@ def main(argv: list[str] | None = None) -> int:
                     latency_frames=args.latency_frames,
                     seed=args.seed,
                     randomize=randomize,
+                    pool=pool,
                     early_skip_cw_below=skip_thr,
                 )
                 eval_count += 1
@@ -410,6 +474,7 @@ def main(argv: list[str] | None = None) -> int:
             latency_frames=args.latency_frames,
             seed=args.seed,
             randomize=randomize,
+            pool=pool,
             early_skip_cw_below=skip_thr,
         )
         eval_count += 1
@@ -432,6 +497,7 @@ def main(argv: list[str] | None = None) -> int:
         latency_frames=args.latency_frames,
         seed=args.seed,
         randomize=randomize,
+        pool=pool,
     )
     tuned_final_score, tuned_final = _evaluate_suite(
         base_cfg,
@@ -443,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
         latency_frames=args.latency_frames,
         seed=args.seed,
         randomize=randomize,
+        pool=pool,
     )
 
     # Robustness check at latency_frames = 3 (20s across all tracks & directions)
@@ -456,6 +523,7 @@ def main(argv: list[str] | None = None) -> int:
         latency_frames=max(3, args.latency_frames + 1),
         seed=args.seed,
         randomize=randomize,
+        pool=pool,
     )
     rob_lat3_score, rob_lat3_tuned = _evaluate_suite(
         base_cfg,
@@ -467,6 +535,7 @@ def main(argv: list[str] | None = None) -> int:
         latency_frames=max(3, args.latency_frames + 1),
         seed=args.seed,
         randomize=randomize,
+        pool=pool,
     )
 
     elapsed = time.perf_counter() - t_start

@@ -53,6 +53,7 @@ kbd { font-size: 12px; font-weight: 600; opacity: .7; border: 1px solid currentC
 .choice.primary span { color: #4d3f08; }
 .choice:hover { transform: translateX(-6px); border-color: var(--yellow); }
 .join { display: inline-block; margin-top: 16px; padding: 8px 0; color: var(--yellow); font-weight: 600; text-decoration: underline; text-underline-offset: 4px; }
+button.join { background: none; border: 0; font: inherit; font-weight: 600; cursor: pointer; margin-inline-start: 12px; }
 .phone-hint { position: absolute; bottom: calc(18px + var(--sb)); left: calc(24px + var(--sl)); color: #e8edf4; font-size: 14px;
   background: rgba(11,14,20,.6); padding: 5px 12px; border-radius: 6px; }
 

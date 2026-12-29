@@ -1,4 +1,4 @@
-"""Autonomous FPV RC Car framework (I2SE Ex4)."""
+"""Autonomous FPV RC Car framework."""
 
 from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.control import (

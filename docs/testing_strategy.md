@@ -9,7 +9,7 @@ Four layers, from the cheapest to the most realistic. Each one catches what the 
 | 3. Simulator benchmark | Does it drive laps without leaving the lane? | nothing; the board photos are in `tracks/` | `python scripts/run_simulator.py --track all ...` |
 | 4. Hardware | Do the real car, camera and Wi-Fi behave? | the car and a person beside it | `python scripts/hardware_smoke_test.py` |
 
-There are 458 automated tests: 451 unit tests and 7 on real videos and images. Layers 1 to 3 never move a real car.
+There are 462 automated tests: 455 unit tests and 7 on real videos and images. Layers 1 to 3 never move a real car.
 
 ## 1. Unit tests
 
@@ -25,7 +25,7 @@ The network, the camera and the clock are replaced by fakes (`tests/conftest.py`
 | Simulator | `test_simulator` (23) | the algorithm receives only the picture; physics, delay, lap counting, exits, short cuts |
 | Track map and laps | `test_track_mapper` (30), `test_visual_odometry` (11), `test_lap_counter` (8) | motion measured from pictures, closing the loop, counting laps |
 | Recording and playback | `test_race_recorder` (3), `test_video_file_backend` (4), `test_overlay` (3), `test_types` (8) | three files with equal frame counts, CSV columns `time,frame,wheel,speed` |
-| Web page | `test_web_server` (59) | START, pause, ESTOP, one driver at a time, stop when the browser disappears, laps, gallery |
+| Web page | `test_web_server` (63) | START, pause, ESTOP, one driver at a time, stop when the browser disappears, laps, gallery |
 | Run analysis | `test_analyze_run` (25) | stalls, zigzag and critical moments are found |
 
 ## 2. Video regression tests
@@ -46,7 +46,7 @@ any track, and the course's 1080p clip. The tests check that
 This is the acceptance test for driving. It is a command and not part of `pytest`, because it drives for a full minute per board.
 
 ```powershell
-python scripts/run_simulator.py --config config.live_v6.yaml --track all --direction cw --duration 60 --no-previews
+python scripts/run_simulator.py --config configs/config.live_v6.yaml --track all --direction cw --duration 60 --no-previews
 ```
 
 **A version passes a board when it completes at least one lap in under 60 s with no exits.** Clockwise, 27 December 2026:
@@ -86,7 +86,7 @@ real discharge.
 
 ### 4.2 On the track
 
-1. `python scripts/run_live.py --config config.live_v6.yaml --dry-run`: real camera, no command is sent. The yellow line must follow the
+1. `python scripts/run_live.py --config configs/config.live_v6.yaml --dry-run`: real camera, no command is sent. The yellow line must follow the
    dashes while the car is moved by hand.
 2. First drive with a low speed limit, one hand beside the car, `X` for an emergency stop.
 3. Raise the limit in steps, only after a clean lap.
@@ -116,8 +116,10 @@ real discharge.
 ## 6. Before every commit
 
 ```powershell
-python -m pytest -q
+python scripts/run_tests.py
 ```
+
+This runs the same tests as `python -m pytest -q`, with several test files at the same time.
 
 After a change to the detector, the controller or a config, also run the simulator benchmark on all four boards and compare it with the
 tables above.

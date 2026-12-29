@@ -1377,7 +1377,7 @@ def _parse_mapping(raw: dict[str, Any]) -> MappingConfig:
     return MappingConfig(**values)
 
 
-def load_config(path: str | Path = "config.yaml") -> AppConfig:
+def load_config(path: str | Path = "configs/config.yaml") -> AppConfig:
     """Load and strictly validate AppConfig from a YAML file."""
     cfg_path = Path(path)
     if not cfg_path.is_file():

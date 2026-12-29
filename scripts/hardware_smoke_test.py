@@ -30,8 +30,8 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--config",
-        default="config.yaml",
-        help="Path to the unified YAML configuration file (default: config.yaml).",
+        default="configs/config.yaml",
+        help="Path to the unified YAML configuration file (default: configs/config.yaml).",
     )
     parser.add_argument(
         "--clip-duration",
@@ -290,7 +290,7 @@ def _print_connection_help(config: AppConfig, err: Exception) -> None:
     print(f"ERROR: Could not connect to the RC car video stream ({err}).")
     print("Troubleshooting checklist:")
     print("  1. Power on the RC car and join its Wi-Fi network (e.g., FPV-XXXX).")
-    print(f"  2. Confirm car IP ({config.car.ip}) and RTSP URL ({config.car.rtsp_url}) in config.yaml.")
+    print(f"  2. Confirm car IP ({config.car.ip}) and RTSP URL ({config.car.rtsp_url}) in configs/config.yaml.")
     print("  3. Sanity-check the stream in VLC (Media > Open Network Stream).")
 
 

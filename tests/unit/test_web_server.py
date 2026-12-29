@@ -88,7 +88,7 @@ def serve(tmp_path: Path, repo_root: Path, monkeypatch: pytest.MonkeyPatch) -> I
 
     def start(**kwargs: Any) -> Api:
         kwargs.setdefault("runs_dir", tmp_path / "runs")
-        manager = SessionManager(repo_root / "config.tuned.yaml", **kwargs)
+        manager = SessionManager(repo_root / "configs/config.tuned.yaml", **kwargs)
         server = WebServer(("127.0.0.1", 0), manager, assets_dir=tmp_path / "assets")
         threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
         started.append((server, manager))
@@ -609,6 +609,54 @@ def test_shutdown_and_leaving_send_the_stop_burst(serve: Callable[..., Api]) -> 
     assert api.state()["phase"] == "none"
 
 
+def test_a_drive_whose_page_vanished_is_closed(serve: Callable[..., Api], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(web_session, "OWNER_GONE_S", 0.8)
+    api, car = _open_real(serve)
+    page = http.client.HTTPConnection("127.0.0.1", api.port, timeout=10)
+    page.request("GET", f"/api/events?client={CLIENT}")
+    events = page.getresponse()
+    end = time.monotonic() + 1.6  # no heartbeat, as from a hidden tab, but the page is open
+    while time.monotonic() < end:
+        events.readline()
+    assert api.state()["phase"] == "open"
+    events.close()
+    page.close()  # the browser crashed: nobody asks for the drive to be closed
+    api.wait(lambda s: s["phase"] == "none" and car.transport.closed, timeout=6.0)
+    assert car.packets()[-10:] == [NEUTRAL] * 10
+    assert api.post("/api/session", REAL)[0] == 201  # and the next drive is free to start
+
+
+def test_a_spectator_does_not_keep_an_abandoned_drive_open(serve: Callable[..., Api], monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(web_session, "OWNER_GONE_S", 0.8)
+    api, _ = _open_real(serve)
+    with api.server.manager.page_open("spectator"), Heart(api, "spectator"):
+        api.wait(lambda s: s["phase"] == "none", timeout=6.0)
+
+
+def test_closing_an_old_drive_never_ends_its_successor(serve: Callable[..., Api]) -> None:
+    api, _ = _open_real(serve)
+    manager = api.server.manager
+    old = manager.current
+    manager.close()
+    old.join(5.0)
+    assert api.post("/api/session", REAL)[0] == 201
+    manager.close(only=old)
+    assert manager.current is not None and manager.current is not old
+
+
+def test_a_second_copy_of_the_program_is_noticed(serve: Callable[..., Api], repo_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(repo_root / "scripts"))
+    import run_web
+
+    api = serve()
+    with pytest.raises(OSError, match="already running"):
+        run_web.bind("127.0.0.1", api.port, api.server.manager)
+    with socket.create_server(("127.0.0.1", 0)) as other:  # some other program: not ours
+        port = other.getsockname()[1]
+        other.close()
+        assert not run_web.already_running(port)
+
+
 def test_dry_run_backend_never_opens_a_socket(default_config: AppConfig) -> None:
     run_live = load_run_live()
     backend = run_live._make_backend(default_config, True)
@@ -721,7 +769,8 @@ def test_static_pages_hero_fallback_and_traversal(serve: Callable[..., Api], tmp
     for name in ("style.css", "app.js", "sound.js"):
         status, data = api.raw("GET", f"/static/{name}")
         assert status == 200 and b"https://" not in data  # must work without internet
-    assert api.raw("GET", "/hero")[0] == 404  # the page then shows its gradient
+    status, picture = api.raw("GET", "/hero")  # comes with the program, so a fresh clone has it too
+    assert status == 200 and picture[:4] == b"RIFF" and picture[8:12] == b"WEBP"
     (tmp_path / "assets").mkdir()
     (tmp_path / "assets" / "hero.jpeg").write_bytes(b"\xff\xd8picture")
     assert api.raw("GET", "/hero") == (200, b"\xff\xd8picture")

@@ -175,15 +175,22 @@ async function openSession(options) {
 form.addEventListener("submit", async e => {
   e.preventDefault();
   const f = new FormData(form);
+  let options;
+  $("setupErr").textContent = "";
   try {
     await getInfo();
-    await openSession({
+    options = {
       config: chosenConfig(), mode: f.get("mode"), track: f.get("track"), direction: f.get("direction"),
       speed_cap: +$("cap").value, auto_stop: $("autoStop").checked, record: $("record").checked, pause_on_lost: !$("autoResume").checked,
-    });
+    };
+    await openSession(options);
   } catch (err) {
     $("setupErr").textContent = explain(err);
-    if (err.code === "session_active") $("setupErr").append(" ", el("a", { href: "#drive", textContent: "מעבר לנסיעה הפתוחה", className: "join" }));
+    if (err.code !== "session_active") return;
+    // Someone else's open drive must never block this one: join it, or end it and go on.
+    const replace = el("button", { type: "button", textContent: "לסגור אותה ולהתחיל את שלי", className: "join" });
+    replace.addEventListener("click", () => { replace.disabled = true; reopen(options).then(ok => { if (!ok) replace.disabled = false; }); });
+    $("setupErr").append(" ", el("a", { href: "#drive", textContent: "מעבר לנסיעה הפתוחה", className: "join" }), " ", replace);
   }
 });
 
@@ -269,7 +276,7 @@ function startPause() { if (counting()) cancelLights(); else if (running() || pe
 function enterDrive() {
   lastEvent = performance.now();
   if (events) events.close();
-  events = new EventSource("/api/events");
+  events = new EventSource(`/api/events?client=${CLIENT}`);
   greeted = false;
   events.onmessage = e => { lastEvent = performance.now(); onState(JSON.parse(e.data)); };
   showVideo();
@@ -460,11 +467,12 @@ let reopening = false;
 async function reopen(options) {
   if (reopening) return false;
   reopening = true;
+  const from = route;
   try {
     await api("/api/session/close", {});
     for (let tries = 8; ; tries--) { // the camera may need a few seconds to let go
       try { await openSession(options); return true; } catch (err) {
-        if (err.code !== "still_closing" || !tries || route !== "drive") throw err;
+        if (err.code !== "still_closing" || !tries || route !== from) throw err;
         await new Promise(done => setTimeout(done, 500));
       }
     }
@@ -567,7 +575,8 @@ setInterval(() => {
 }, 500);
 // A locked phone or a hidden tab cannot supervise a real car.
 document.addEventListener("visibilitychange", () => { if (document.hidden) cancelLights(); if (document.hidden && running() && isOwner() && state.mode === "real") pause(); });
-window.addEventListener("pagehide", () => { if (running() && isOwner()) api("/api/action", { action: "pause" }, { keepalive: true }).catch(() => {}); });
+// Closing or reloading the page ends the drive. If this message is lost, the server notices that the page is gone.
+window.addEventListener("pagehide", () => { if (route === "drive" && isOwner()) api("/api/session/close", {}, { keepalive: true }).catch(() => {}); });
 
 /* ---------------------------------------------------------------- gallery */
 const KIND = { sim: "סימולטור", real: "רכב אמיתי", check: "בדיקת מצלמה", video: "ניתוח סרטון" };

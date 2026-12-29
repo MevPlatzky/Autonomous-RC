@@ -1,7 +1,7 @@
-# Software Requirements Specification (SRS) — I2SE Ex4: Autonomous FPV RC Car
+# Software Requirements Specification (SRS): Autonomous FPV RC Car
 
-**Version**: 1.3 (simulator, tuning, web page and real-car driving implemented)  
-**Date**: 2026-12-27  
+**Version**: 1.4 (simulator, tuning, web page and real-car driving implemented)  
+**Date**: 2026-12-29  
 **Status**: Active Baseline
 
 ---
@@ -36,13 +36,13 @@ Given a live FPV video stream from a mini Wi-Fi RC car, autonomously compute nor
 - **FR-008 (Fail-Safe Watchdog)**: Automatically dispatch a repeated neutral-stop burst (`speed=0.0`, `wheel=50.0`) on a frame or link stall longer than `safety.stall_hold_s` (0.3 s), Emergency Stop, unhandled exception, or close.
 - **FR-009 (Battery Status Indicator)**: Report discrete `Full` / `Medium` / `Empty` states using configurable active-runtime thresholds with reset support and a `telemetry_provider` hook.
 - **FR-010 (Offline Video Playback)**: Implement `VideoFileBackend` for sequential `.mp4` playback with `fallback_fps`, clean `None` EOF, descriptive missing-file errors, and non-actuating command handling.
-- **FR-011 (Single-Source Config)**: Centralize all tunable parameters in one YAML file per driving version (`config.yaml`, `config.live_v*.yaml`), validated on load by `src/autonomous_rc/config.py`.
+- **FR-011 (Single-Source Config)**: Centralize all tunable parameters in one YAML file per driving version (`configs/config.yaml`, `configs/config.live_v*.yaml`), validated on load by `src/autonomous_rc/config.py`.
 - **FR-012 (Interactive Smoke Test)**: Provide `scripts/hardware_smoke_test.py` testing Forward, Backward, Left, Right, neutral/center, Emergency Stop, re-arm, live FPV HUD, and battery reset.
 - **FR-013 (Sub-Stream Probing & Clip Profiling)**: Support `--probe-streams` and raw `mp4v` sample clip recording under `runs/smoke_test_<timestamp>/sample.mp4` printing `CameraProfileReport` (resolution, frames, duration, effective FPS).
 - **FR-014 / FR-015 (Honest Baseline Docs)**: Maintain `README.md` and `docs/SRS.md` documenting only verified capabilities as implemented and clearly naming what is not yet verified.
 
 ### 2.2 Phase 2 — CV Perception, PID Controller, Overlay & Race Recorder (Implemented)
-- **FR-101 (Phase 2 — Perception & Control — Implemented)**: Deterministic OpenCV track-color-agnostic dashed centerline detection (`src/autonomous_rc/perception/lane_detector.py`, named profiles in `config.yaml` + color sampling), discrete PID steering with real clamped `dt` and anti-windup + tight-turn adaptive speed scheduling (`src/autonomous_rc/control/pid_controller.py`), full-resolution yellow centerline HUD overlay (`src/autonomous_rc/perception/overlay.py`), and `throttle.min_effective_byte`/`max_effective_byte` deadzone calibration (`src/autonomous_rc/hardware/protocol.py`).
+- **FR-101 (Phase 2 — Perception & Control — Implemented)**: Deterministic OpenCV track-color-agnostic dashed centerline detection (`src/autonomous_rc/perception/lane_detector.py`, named profiles in `configs/config.yaml` + color sampling), discrete PID steering with real clamped `dt` and anti-windup + tight-turn adaptive speed scheduling (`src/autonomous_rc/control/pid_controller.py`), full-resolution yellow centerline HUD overlay (`src/autonomous_rc/perception/overlay.py`), and `throttle.min_effective_byte`/`max_effective_byte` deadzone calibration (`src/autonomous_rc/hardware/protocol.py`).
 - **FR-102 (Phase 2 — Mandatory 3-Artifact Race Recorder — Implemented)**: Dual-mode background-threaded `RaceRecorder` (`src/autonomous_rc/recording/race_recorder.py`: `offline_lossless` with 1:1 count parity and `live_drop_oldest` non-blocking) producing `original.mp4`, `overlay.mp4`, and `telemetry.csv` (`time,frame,wheel,speed`), plus CLI runner `scripts/run_video_pipeline.py`.
 
 ### 2.3 Phases 3–5 — Simulator, Tuning, Web Page and Real-Car Driving (Implemented)
@@ -98,12 +98,12 @@ Recorded on the project's physical Wi-Fi FPV RC car on 2026-12-24; guides Phase 
 - **Available RTSP Stream**: Only `rtsp://172.16.11.1/live/ch00_1` is exposed. Candidate sub-streams `ch00_0` and `ch01_1` both return `454 Session Not Found`. Keep `car.rtsp_url` set to `ch00_1`.
 - **Resolution & Effective Frame Rate**: Native resolution is **`1280 x 720`**. Sustained effective recording rate is **~25.3 FPS** (`127` frames in `5.02 s`, `runs/smoke_test_20261224_172830/sample.mp4`), compared to ~`39.1–39.6 FPS` reported during short initial `--probe-streams` bursts / SDP negotiation. Phase 2 timing assumptions and Phase 3 simulator frame pacing MUST target ~25 FPS.
 - **Control Polarity & Safety**: Default `steering.invert: false` and `throttle.invert: false` match physical `W`/`S` and `A`/`D` motion. Emergency Stop (`X`) and Re-arm (`E`) were verified working on hardware.
-- **Asymmetric Steering Geometry**: The first test found the car straight at byte 128; later calibration on the floor corrected this to **113**. Right turns are noticeably sharper than left turns: radius about 10 cm against 15-16 cm at full lock, measured on films of runs on 27 December 2026. `config.yaml` and `UdpCommandClient.map_steering()` expose separate `steering.left_max_offset` and `steering.right_max_offset` limits so right deflection can be tuned independently without shifting neutral.
+- **Asymmetric Steering Geometry**: The first test found the car straight at byte 128; later calibration on the floor corrected this to **113**. Right turns are noticeably sharper than left turns: radius about 10 cm against 15-16 cm at full lock, measured on films of runs on 27 December 2026. `configs/config.yaml` and `UdpCommandClient.map_steering()` expose separate `steering.left_max_offset` and `steering.right_max_offset` limits so right deflection can be tuned independently without shifting neutral.
 - **Battery Capacity**: Physical battery is **LiPo 3.7V 100mAh (0.37Wh)** — modest capacity under simultaneous Wi-Fi video streaming and motor load. Default runtime thresholds (`battery.full_until_minutes` / `medium_until_minutes`) are **provisional unmeasured estimates** until a real discharge cycle is timed empirically.
-- **Throttle Deadzone & Safe Speed Cap**: During hardware testing, byte `0x8A` (`138`, ~8% above neutral `128`) moved the car very slowly. Phase 2 adds configurable throttle deadzone (`min_effective_byte`) and a bounded safe effective upper throttle limit in `config.yaml` so normalized autonomous `speed` in `(0, 100]` yields smooth, controllable motion while `speed = 0.0` always maps strictly to `stop_byte` (`128`).
+- **Throttle Deadzone & Safe Speed Cap**: During hardware testing, byte `0x8A` (`138`, ~8% above neutral `128`) moved the car very slowly. Phase 2 adds configurable throttle deadzone (`min_effective_byte`) and a bounded safe effective upper throttle limit in `configs/config.yaml` so normalized autonomous `speed` in `(0, 100]` yields smooth, controllable motion while `speed = 0.0` always maps strictly to `stop_byte` (`128`).
 - **RTSP-over-UDP Stability & Packet Loss Risk (CRITICAL)**: During a second capture (`runs/smoke_test_20261224_172855/sample.mp4`), severe RTP packet loss (`RTP: PT=60: bad cseq`, H.264 decode errors `cbp too large` / `error while decoding MB`) stalled video delivery to `2` frames in `7.53 s` (`0.27 FPS`). Mitigations required across phases:
   1. Keep the two-step stall handling active: neutral after 0.3 s, latched fault after 3.5 s.
-  2. Benchmark `car.rtsp_transport: "tcp"` vs. `"udp"` in `config.yaml` before Phase 5 autonomous runs to quantify the latency-vs-stability trade-off on the actual classroom Wi-Fi environment.
+  2. Benchmark `car.rtsp_transport: "tcp"` vs. `"udp"` in `configs/config.yaml` before Phase 5 autonomous runs to quantify the latency-vs-stability trade-off on the actual classroom Wi-Fi environment.
   3. Add clear structured logging for stream drops, decode stalls, and recovery events in Phase 2+ / Phase 5.
 - **Camera Geometry & Optical Analysis (`runs/smoke_test_20261224_172830/sample.mp4`)**:
   - *Pitch & ROI*: Low camera mount with near-horizontal pitch; usable road/surface occupies roughly the **lower 40–45%** of the frame while the upper 55–60% is background clutter (informs Phase 2 ROI crop and Phase 3 simulator camera pitch).

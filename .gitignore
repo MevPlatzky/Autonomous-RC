@@ -16,3 +16,6 @@ runs/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Own films and pictures, copied by hand
+/assets/

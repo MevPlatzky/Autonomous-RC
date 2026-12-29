@@ -1,6 +1,6 @@
 # FPV Simulator Technical Review
 
-Comparison of candidate FPV RC simulation platforms against Ex4 constraints (`70x100 cm` white/pink poster boards, barrel FOV at `~25.3 FPS`, headless tuning speed on Windows CPU, and zero-drift `CarBackend` integration):
+Comparison of candidate FPV RC simulation platforms against the constraints of this project (`70x100 cm` white/pink poster boards, barrel FOV at `~25.3 FPS`, headless tuning speed on Windows CPU, and zero-drift `CarBackend` integration):
 
 | Criterion | Gazebo | Webots | Unity (DonkeySim) | Custom Python + OpenCV + NumPy |
 |-----------|--------|--------|-------------------|--------------------------------|

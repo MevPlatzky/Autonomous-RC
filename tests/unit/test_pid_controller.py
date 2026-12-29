@@ -255,7 +255,7 @@ def test_turn_throttle_boost_adds_power_only_in_turns(default_config: AppConfig)
 
 
 def test_seen_road_limits_the_speed_and_unknown_road_does_not(repo_root: Path) -> None:
-    cfg = load_config(repo_root / "config.live_v4.yaml").control
+    cfg = load_config(repo_root / "configs/config.live_v4.yaml").control
 
     def cruise(clear_ahead: float) -> float:
         ctrl = PidSpeedController(cfg)
@@ -268,7 +268,7 @@ def test_seen_road_limits_the_speed_and_unknown_road_does_not(repo_root: Path) -
 
 
 def test_speed_lead_brakes_harder_when_fast_and_pushes_when_slow(repo_root: Path) -> None:
-    base = load_config(repo_root / "config.live_v4.yaml").control
+    base = load_config(repo_root / "configs/config.live_v4.yaml").control
     cfg = replace(base, sight_turn_speed_mps=0.0, speed_lead_s=0.4, speed_lead_floor=5.0, max_speed=30.0)
     plain = PidSpeedController(replace(cfg, speed_lead_s=0.0))
     lead = PidSpeedController(cfg)
@@ -282,7 +282,7 @@ def test_speed_lead_brakes_harder_when_fast_and_pushes_when_slow(repo_root: Path
 
 
 def test_car_model_follows_the_measured_curve_both_ways(repo_root: Path) -> None:
-    cfg = load_config(repo_root / "config.live_v4.yaml")
+    cfg = load_config(repo_root / "configs/config.live_v4.yaml")
     params = CarParams.from_control(cfg.control)
     low, high = cfg.throttle.min_effective_byte, cfg.throttle.max_effective_byte
     for byte, speed in cfg.throttle.speed_curve:

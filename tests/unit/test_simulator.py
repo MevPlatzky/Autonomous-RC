@@ -31,7 +31,7 @@ from autonomous_rc.simulation.physics import CarState
 
 
 def test_simulation_config_defaults_and_backward_compat(repo_root: Path, tmp_path: Path) -> None:
-    cfg = load_config(repo_root / "config.yaml")
+    cfg = load_config(repo_root / "configs/config.yaml")
     assert cfg.simulation.default_track == "pink_70x100"
     assert cfg.simulation.default_direction == "ccw"
     assert cfg.simulation.duration_s == pytest.approx(60.0)
@@ -50,7 +50,7 @@ def test_simulation_config_defaults_and_backward_compat(repo_root: Path, tmp_pat
     assert cfg.simulation.right_max_steer_deg > cfg.simulation.left_max_steer_deg
 
     # Omitting 'simulation:' section stays fully backward compatible.
-    raw = yaml.safe_load((repo_root / "config.yaml").read_text(encoding="utf-8"))
+    raw = yaml.safe_load((repo_root / "configs/config.yaml").read_text(encoding="utf-8"))
     raw.pop("simulation", None)
     compat_path = tmp_path / "compat.yaml"
     compat_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -79,7 +79,7 @@ def test_invalid_simulation_config_rejected(
     key: str,
     bad_value: object,
 ) -> None:
-    raw = yaml.safe_load((repo_root / "config.yaml").read_text(encoding="utf-8"))
+    raw = yaml.safe_load((repo_root / "configs/config.yaml").read_text(encoding="utf-8"))
     raw["simulation"][key] = bad_value
     bad_path = tmp_path / "bad.yaml"
     bad_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -304,7 +304,7 @@ def test_measured_car_model_adds_friction_steering_lag_and_trim_error(default_co
 
 
 def test_throttle_curve_leaves_bytes_up_to_155_as_in_live_v3(repo_root: Path) -> None:
-    v3, v4 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v3", "v4"))
+    v3, v4 = (load_config(repo_root / f"configs/config.live_{v}.yaml") for v in ("v3", "v4"))
 
     def cruise(cfg: AppConfig, byte: int) -> float:
         low, high = cfg.throttle.min_effective_byte, cfg.throttle.max_effective_byte

@@ -34,6 +34,7 @@ from autonomous_rc.config import AppConfig, load_config
 from autonomous_rc.core.types import FramePacket
 from autonomous_rc.perception import lane_detector
 
+CONFIG_DIR = _REPO_ROOT / "configs"
 CONFIG_ORDER = (
     "config.live_v6.yaml",
     "config.live_v3.yaml",
@@ -198,9 +199,9 @@ def pick_config(run: Run, override: Path | None) -> tuple[Path, str]:
     if override is not None:
         return override, "--config"
     name = run.meta.get("config")
-    if name and (_REPO_ROOT / str(name)).is_file():
-        return _REPO_ROOT / str(name), "run_meta.json"
-    path = next(p for p in (_REPO_ROOT / n for n in CONFIG_ORDER) if p.is_file())
+    if name and (CONFIG_DIR / str(name)).is_file():
+        return CONFIG_DIR / str(name), "run_meta.json"
+    path = next(p for p in (CONFIG_DIR / n for n in CONFIG_ORDER) if p.is_file())
     return path, f"'{name}' not found, using default" if name else "not recorded, assumed"
 
 

@@ -41,7 +41,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=AUTO_PROFILE,
         help="Debug only: force a track profile (default: detect the surface automatically).",
     )
-    parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Path to config.yaml.")
+    parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"), help="Path to config.yaml.")
     parser.add_argument("--output-dir", type=Path, default=None, help="Override recorder.output_dir.")
     parser.add_argument(
         "--mode",

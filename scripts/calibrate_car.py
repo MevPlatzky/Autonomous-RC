@@ -61,7 +61,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--config",
-        default="config.yaml",
+        default="configs/config.yaml",
         help="Path to config.yaml (used for car IP, port, protocol packet, heartbeat).",
     )
     parser.add_argument(

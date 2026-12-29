@@ -64,7 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=AUTO_PROFILE,
         help="Debug only: force a perception profile (default: detect the surface automatically).",
     )
-    parser.add_argument("--config", type=Path, default=Path("config.yaml"), help="Path to config.yaml.")
+    parser.add_argument("--config", type=Path, default=Path("configs/config.yaml"), help="Path to config.yaml.")
     parser.add_argument("--manifest", type=Path, default=None, help="Override sim_tracks.yaml path.")
     parser.add_argument("--width", type=int, default=None, help="Override frame width.")
     parser.add_argument("--height", type=int, default=None, help="Override frame height.")

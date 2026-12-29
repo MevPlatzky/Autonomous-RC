@@ -346,7 +346,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Drive the physical RC car autonomously. Starts PAUSED; press SPACE to move."
     )
-    parser.add_argument("--config", type=Path, default=Path("config.tuned.yaml"), help="Config YAML path.")
+    parser.add_argument("--config", type=Path, default=Path("configs/config.tuned.yaml"), help="Config YAML path.")
     parser.add_argument(
         "--profile",
         default=AUTO_PROFILE,

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import http.client
+import json
 import logging
 import os
 from pathlib import Path
@@ -46,12 +48,31 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def already_running(port: int) -> bool:
+    """Whether another copy of this program answers on `port` of this computer."""
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+    try:
+        conn.request("GET", "/api/state")
+        reply = conn.getresponse()
+        return (reply.getheader("Server") or "").startswith("ex4-web") and "phase" in json.loads(reply.read())
+    except (OSError, ValueError, http.client.HTTPException):
+        return False
+    finally:
+        conn.close()
+
+
 def bind(host: str, port: int, manager: SessionManager) -> WebServer:
     """Bind the first free port, starting at `port`."""
     for candidate in range(port, port + PORT_ATTEMPTS):
         try:
             return WebServer((host, candidate), manager)
-        except OSError:
+        except OSError as exc:
+            if already_running(candidate):  # a second copy would leave the browser talking to the old one
+                raise OSError(
+                    f"the web app is already running at http://localhost:{candidate}\n"
+                    "Use it there, or stop it with Ctrl+C in its window and start again. If you cannot find the window:\n"
+                    f"  Stop-Process -Id (Get-NetTCPConnection -State Listen -LocalPort {candidate}).OwningProcess"
+                ) from exc
             print(f"Port {candidate} is busy, trying the next one.")
     raise OSError(f"no free port in {port}..{port + PORT_ATTEMPTS - 1}")
 

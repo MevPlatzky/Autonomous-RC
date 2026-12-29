@@ -13,7 +13,7 @@ from autonomous_rc.config import AppConfig, load_config
 
 
 def _read_raw_yaml(repo_root: Path) -> dict:
-    return yaml.safe_load((repo_root / "config.yaml").read_text(encoding="utf-8"))
+    return yaml.safe_load((repo_root / "configs/config.yaml").read_text(encoding="utf-8"))
 
 
 def _write_yaml(tmp_path: Path, data: dict) -> Path:
@@ -23,7 +23,7 @@ def _write_yaml(tmp_path: Path, data: dict) -> Path:
 
 
 def test_load_default_config(repo_root: Path) -> None:
-    cfg = load_config(repo_root / "config.yaml")
+    cfg = load_config(repo_root / "configs/config.yaml")
     assert cfg.car.ip == "172.16.11.1"
     assert cfg.car.control_port == 23458
     assert cfg.car.rtsp_transport == "udp"
@@ -61,13 +61,13 @@ def test_load_default_config(repo_root: Path) -> None:
 def test_border_and_preview_keys_are_optional_with_defaults(repo_root: Path, tmp_path: Path) -> None:
     raw = _read_raw_yaml(repo_root)
     assert "border_tracking" not in raw["perception"]
-    cfg = load_config(repo_root / "config.yaml")
+    cfg = load_config(repo_root / "configs/config.yaml")
     assert cfg.perception.border_tracking is True
     assert cfg.perception.profiles["pink_board_black_dash"].max_chroma_residual == 50.0
     assert cfg.control.derivative_dt_min_s == 0.02
 
     # The tuned file spells the same values out, so both files behave alike.
-    tuned = load_config(repo_root / "config.tuned.yaml")
+    tuned = load_config(repo_root / "configs/config.tuned.yaml")
     assert tuned.control.preview_speed_weight == cfg.control.preview_speed_weight
     assert tuned.perception.edge_bias_max == cfg.perception.edge_bias_max
     assert tuned.overlay.border_color_bgr == cfg.overlay.border_color_bgr
@@ -253,7 +253,7 @@ def test_invalid_driving_fields_rejected(
 
 @pytest.mark.parametrize("name", ["config.live_v1.yaml", "config.live_v2.yaml", "config.live_v3.yaml"])
 def test_live_profile_loads_with_the_measured_car_and_untouched_calibration(repo_root: Path, name: str) -> None:
-    live, base = load_config(repo_root / name), load_config(repo_root / "config.tuned.yaml")
+    live, base = load_config(repo_root / "configs" / name), load_config(repo_root / "configs/config.tuned.yaml")
     assert (live.steering, live.throttle, live.safety, live.protocol) == (
         base.steering, base.throttle, base.safety, base.protocol,
     )
@@ -270,7 +270,7 @@ def test_live_profile_loads_with_the_measured_car_and_untouched_calibration(repo
 
 
 def test_out_of_range_delay_compensation_is_rejected(repo_root: Path, tmp_path: Path) -> None:
-    text = (repo_root / "config.live_v1.yaml").read_text(encoding="utf-8")
+    text = (repo_root / "configs/config.live_v1.yaml").read_text(encoding="utf-8")
     bad = tmp_path / "bad.yaml"
     bad.write_text(text.replace("  plant_delay_s: 0.26", "  plant_delay_s: 9.0"), encoding="utf-8")
     with pytest.raises(ValueError, match="plant_delay_s"):
@@ -285,7 +285,7 @@ def test_out_of_range_delay_compensation_is_rejected(repo_root: Path, tmp_path: 
     ],
 )
 def test_old_files_get_the_stall_rules_and_single_thread_decoding(repo_root: Path, name: str) -> None:
-    cfg = load_config(repo_root / name)
+    cfg = load_config(repo_root / "configs" / name)
     assert (cfg.safety.stall_hold_s, cfg.safety.stall_fault_s, cfg.safety.stream_reopen_s) == (0.3, 3.5, 1.2)
     assert cfg.car.rtsp_decoder_threads == 1
 
@@ -296,7 +296,7 @@ def _byte(cfg: AppConfig, percent: float) -> float:
 
 
 def test_live_v4_keeps_the_turn_throttle_bytes_and_the_car_of_v3(repo_root: Path) -> None:
-    v3, v4 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v3", "v4"))
+    v3, v4 = (load_config(repo_root / f"configs/config.live_{v}.yaml") for v in ("v3", "v4"))
     assert (v3.throttle.max_effective_byte, v4.throttle.max_effective_byte) == (155, 175)
     for key in ("min_speed", "lost_lane_speed", "lost_hold_speed"):
         assert _byte(v4, getattr(v4.control, key)) == pytest.approx(_byte(v3, getattr(v3.control, key)), abs=0.05)
@@ -316,7 +316,7 @@ def test_live_v4_keeps_the_turn_throttle_bytes_and_the_car_of_v3(repo_root: Path
 
 
 def test_live_v5_changes_the_line_but_no_speed_or_byte_of_v3(repo_root: Path) -> None:
-    v3, v5 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v3", "v5"))
+    v3, v5 = (load_config(repo_root / f"configs/config.live_{v}.yaml") for v in ("v3", "v5"))
     assert (v5.steering, v5.throttle, v5.safety, v5.protocol) == (v3.steering, v3.throttle, v3.safety, v3.protocol)
     changed = {f.name for f in fields(v3.control) if getattr(v3.control, f.name) != getattr(v5.control, f.name)}
     assert all(name.startswith("plant_") for name in changed)  # the car model only: no gain and no speed
@@ -331,7 +331,7 @@ def test_live_v5_changes_the_line_but_no_speed_or_byte_of_v3(repo_root: Path) ->
 
 
 def test_live_v6_is_faster_but_never_beyond_the_tried_bytes_in_turns(repo_root: Path) -> None:
-    v5, v6 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v5", "v6"))
+    v5, v6 = (load_config(repo_root / f"configs/config.live_{v}.yaml") for v in ("v5", "v6"))
     assert (v6.steering, v6.safety, v6.protocol, v6.car) == (v5.steering, v5.safety, v5.protocol, v5.car)
     turn = [_byte(c, c.control.min_speed + c.control.turn_throttle_boost) for c in (v5, v6)]
     assert turn[0] < turn[1] <= 155  # 155 is the fastest byte driven on a track
@@ -344,7 +344,7 @@ def test_live_v6_is_faster_but_never_beyond_the_tried_bytes_in_turns(repo_root: 
 
 
 def test_live_v7_is_faster_than_v6_within_the_tried_bytes(repo_root: Path) -> None:
-    v6, v7 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v6", "v7"))
+    v6, v7 = (load_config(repo_root / f"configs/config.live_{v}.yaml") for v in ("v6", "v7"))
     assert (v7.steering, v7.safety, v7.protocol, v7.car, v7.mapping) == (v6.steering, v6.safety, v6.protocol, v6.car, v6.mapping)
     turn = [_byte(c, c.control.min_speed + c.control.turn_throttle_boost) for c in (v6, v7)]
     assert turn[0] < turn[1] <= 160  # 160 is the fastest byte driven on a track, and only on straights
@@ -360,7 +360,7 @@ def test_live_v7_is_faster_than_v6_within_the_tried_bytes(repo_root: Path) -> No
 
 
 def test_live_v8_is_v7_with_a_hairpin_rule_and_a_proven_top_speed(repo_root: Path) -> None:
-    v6, v7, v8 = (load_config(repo_root / f"config.live_{v}.yaml") for v in ("v6", "v7", "v8"))
+    v6, v7, v8 = (load_config(repo_root / f"configs/config.live_{v}.yaml") for v in ("v6", "v7", "v8"))
     assert v6.control.long_turn_s == v7.control.long_turn_s == 0.0  # off: v6 and v7 drive as before
     same = replace(v8.control, long_turn_s=0.0, long_turn_speed=0.0, max_speed=v7.control.max_speed)
     assert replace(v8, control=same) == v7
@@ -374,7 +374,7 @@ def test_live_v8_is_v7_with_a_hairpin_rule_and_a_proven_top_speed(repo_root: Pat
     ["[[138, 0.0], [155, 0.4]]", "[[140, 0.0], [175, 0.7]]", "[[138, 0.0], [150, 0.5], [175, 0.4]]", "[1, 2]", "7"],
 )
 def test_bad_speed_curve_is_rejected(repo_root: Path, tmp_path: Path, curve: str) -> None:
-    raw = yaml.safe_load((repo_root / "config.live_v4.yaml").read_text(encoding="utf-8"))
+    raw = yaml.safe_load((repo_root / "configs/config.live_v4.yaml").read_text(encoding="utf-8"))
     raw["throttle"]["speed_curve"] = yaml.safe_load(curve)
     bad = tmp_path / "bad.yaml"
     bad.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -383,7 +383,7 @@ def test_bad_speed_curve_is_rejected(repo_root: Path, tmp_path: Path, curve: str
 
 
 def test_speed_planning_needs_the_car_model(repo_root: Path, tmp_path: Path) -> None:
-    raw = yaml.safe_load((repo_root / "config.live_v4.yaml").read_text(encoding="utf-8"))
+    raw = yaml.safe_load((repo_root / "configs/config.live_v4.yaml").read_text(encoding="utf-8"))
     raw["control"]["delay_comp"] = 0.0
     bad = tmp_path / "bad.yaml"
     bad.write_text(yaml.safe_dump(raw), encoding="utf-8")

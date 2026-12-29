@@ -272,4 +272,4 @@ def repo_root() -> Path:
 def default_config(repo_root: Path) -> Any:
     from autonomous_rc.config import load_config
 
-    return load_config(repo_root / "config.yaml")
+    return load_config(repo_root / "configs/config.yaml")

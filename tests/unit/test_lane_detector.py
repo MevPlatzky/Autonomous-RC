@@ -369,7 +369,7 @@ def test_path_survives_the_near_dash_leaving_the_view() -> None:
     The near dash slid out of the picture in a right turn, the row bands missed the dashes beside
     it, and the path was guessed from wall clutter and then from the left border alone.
     """
-    cfg = load_config(REPO_ROOT / "config.live_v1.yaml").perception
+    cfg = load_config(REPO_ROOT / "configs/config.live_v1.yaml").perception
     for flip, side in ((False, 1.0), (True, -1.0)):
         detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
         errors = []
@@ -424,7 +424,7 @@ def test_outer_border_sliding_across_the_view_does_not_undo_the_turn() -> None:
     Past the picture centre the outer border was taken for the inner one, so it pushed the car
     toward itself, and the lane heading was read from dashes on its far side.
     """
-    cfg = load_config(REPO_ROOT / "config.live_v2.yaml").perception
+    cfg = load_config(REPO_ROOT / "configs/config.live_v2.yaml").perception
     for flip, side in ((False, 1.0), (True, -1.0)):
         detector = LaneDetector(cfg, profile_name="pink_board_black_dash")
         frames = [_hairpin_frame()] * 10 + [_outer_border_frame(4.0 * i / 45) for i in range(46)]
@@ -686,7 +686,7 @@ def test_gaps_between_dashes_do_not_keep_a_wrong_surface_alive() -> None:
             cv2.rectangle(frame, (315, y), (325, y + 14), ink, -1)
         return frame
 
-    detector = LaneDetector(load_config(REPO_ROOT / "config.live_v1.yaml").perception, AUTO_PROFILE)
+    detector = LaneDetector(load_config(REPO_ROOT / "configs/config.live_v1.yaml").perception, AUTO_PROFILE)
     light, dark = board((200, 200, 200), (22, 22, 24)), board((70, 45, 40), (235, 238, 240))
     names = [detector.detect(FramePacket(i * 0.04, i, light if i < 33 else dark)).profile_name for i in range(110)]
     assert "light" in names[32] and "dark" in names[-1]

@@ -31,7 +31,7 @@ in the simulator:
 ### 2.1 The tuner in this repository
 
 ```powershell
-python scripts/tune_simulator.py --output config.my_tuned.yaml
+python scripts/tune_simulator.py --output configs/config.my_tuned.yaml
 ```
 
 `scripts/tune_simulator.py` tunes ten parameters: `kp`, `ki`, `kd`, `lookahead_ratio`, `min_speed`, `max_speed`,
@@ -44,8 +44,9 @@ python scripts/tune_simulator.py --output config.my_tuned.yaml
 | Random search | 16 random changes around the best set so far |
 | Verification | 60 s on every board, before against after, then again with one more frame of delay |
 
-Search drives last 18 s, on all four boards in both directions. A fixed seed makes the search repeatable. The base config
-is never changed; the result goes to a new file. `config.tuned.yaml` is the output of this script.
+Search drives last 18 s, on all four boards in both directions. The drives of one candidate run at the same time (`--jobs`, by default
+half of the processor's threads); the number of jobs does not change the result. A fixed seed makes the search repeatable. The base config
+is never changed; the result goes to a new file. `configs/config.tuned.yaml` is the output of this script.
 
 **Score of one drive** (`compute_episode_score` in `src/autonomous_rc/simulation/backend.py`):
 
@@ -59,7 +60,7 @@ Clockwise counts 60 % and counter-clockwise 40 %.
 
 ### 2.2 How versions 1 to 7 were made
 
-The numbered `config.live_v*.yaml` files continue from there, each after new measurements of the real car. Versions 6 and 7
+The numbered `configs/config.live_v*.yaml` files continue from there, each after new measurements of the real car. Versions 6 and 7
 used the same idea, a random search that keeps improvements, over a longer list of up to 29 parameters that includes the
 turn-in, the braking and the detector. Its score punishes a wheel over the line, not only a car outside the lane. These
 working scripts are not part of the repository; the resulting values and the reasons for them are in each file's header.
@@ -84,7 +85,7 @@ Cutting through to another part of the track is counted separately (`Cuts`) and 
 ## 4. Simulator benchmark
 
 ```powershell
-python scripts/run_simulator.py --config config.live_v7.yaml --track all --direction cw --duration 60 --no-previews
+python scripts/run_simulator.py --config configs/config.live_v7.yaml --track all --direction cw --duration 60 --no-previews
 ```
 
 The same detector and controller as on the real car, driving on photos of the real boards. 60 s per run, no disturbances.
@@ -144,7 +145,7 @@ section 2.2; `run_simulator.py --randomize --seed N --latency-frames N` covers n
 ### 5.1 Course recordings
 
 ```powershell
-python scripts/run_video_pipeline.py --config config.live_v7.yaml --video reference/videos/4.mp4 --no-record
+python scripts/run_video_pipeline.py --config configs/config.live_v7.yaml --video reference/videos/4.mp4 --no-record
 ```
 
 The car in these films is driven by someone else, so they test only what the detector sees, not the driving.

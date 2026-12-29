@@ -31,7 +31,7 @@ HALF_WIDTH = 0.065
 
 @pytest.fixture(scope="module")
 def cfg() -> AppConfig:
-    config = load_config(REPO_ROOT / "config.live_v2.yaml")
+    config = load_config(REPO_ROOT / "configs/config.live_v2.yaml")
     control = replace(
         config.control,
         plant_delay_s=0.16,
@@ -342,7 +342,7 @@ def _with_center(cfg: AppConfig, percent: float) -> AppConfig:
 
 def test_the_steering_centre_has_the_sign_of_the_measured_car() -> None:
     """center_byte 113 lets this car drift right, so it needs a little left (< 50 %) to go straight."""
-    config = load_config(REPO_ROOT / "config.live_v3.yaml")
+    config = load_config(REPO_ROOT / "configs/config.live_v3.yaml")
     center = config.simulation.steer_center_error_pct
     mapper = TrackMapper(config, synchronous=True)
     assert config.steering.center_byte == 113 and center < 0.0
@@ -435,7 +435,7 @@ def test_recorded_simulator_run_saves_the_map_results(tmp_path: Path, monkeypatc
 
     for mode, files in (("show", 1), ("off", 0)):
         out = tmp_path / mode
-        args = ["--config", "config.live_v3.yaml", "--track", "white_45x130", "--duration", "1", "--no-previews"]
+        args = ["--config", "configs/config.live_v3.yaml", "--track", "white_45x130", "--duration", "1", "--no-previews"]
         assert run_simulator.main([*args, "--record", "--map", mode, "--output-dir", str(out)]) == 0
         found = list(out.glob("*/run_meta.json"))
         assert len(found) == files
@@ -467,7 +467,7 @@ def test_mini_map_is_drawn_in_one_corner(cfg: AppConfig, locked: tuple[World, Tr
 
 
 def test_with_map_mode(cfg: AppConfig) -> None:
-    base = load_config(REPO_ROOT / "config.live_v2.yaml")
+    base = load_config(REPO_ROOT / "configs/config.live_v2.yaml")
     assert base.mapping.enabled is False  # off until it was tried on the real car
     assert with_map_mode(base, None) is base
     assert [(m.enabled, m.assist) for m in (with_map_mode(cfg, x).mapping for x in ("off", "show", "assist"))] == [

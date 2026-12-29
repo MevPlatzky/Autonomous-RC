@@ -400,7 +400,7 @@ def test_track_map_follows_the_drive_and_cannot_stop_it(live: Any, default_confi
 
 def test_speed_cap_cuts_straights_and_leaves_turn_throttle_alone(live: Any, repo_root: Path) -> None:
     """45 / 73 / 100 % of config.live_v4.yaml are bytes 155 / 165 / 175; a turn needs only 29 %."""
-    cfg = load_config(repo_root / "config.live_v4.yaml")
+    cfg = load_config(repo_root / "configs/config.live_v4.yaml")
     client = UdpCommandClient(cfg, transport=MockUdpTransport())
 
     class FixedController(PidSpeedController):
@@ -426,7 +426,7 @@ def test_speed_cap_cuts_straights_and_leaves_turn_throttle_alone(live: Any, repo
 
 def test_a_shown_map_runs_in_its_own_process(live: Any, repo_root: Path) -> None:
     """In the control loop it cut the real car from 25 to 18 commands per second."""
-    cfg = load_config(repo_root / "config.live_v5.yaml")
+    cfg = load_config(repo_root / "configs/config.live_v5.yaml")
     assert live_mapper(cfg) is None
     assert isinstance(live_mapper(with_map_mode(cfg, "assist")), TrackMapper)
     mapper = live_mapper(with_map_mode(cfg, "show"))
@@ -448,7 +448,7 @@ def test_a_shown_map_runs_in_its_own_process(live: Any, repo_root: Path) -> None
 
 
 def test_a_slow_map_process_skips_pictures_instead_of_waiting(repo_root: Path) -> None:
-    cfg = with_map_mode(load_config(repo_root / "config.live_v5.yaml"), "show")
+    cfg = with_map_mode(load_config(repo_root / "configs/config.live_v5.yaml"), "show")
     mapper = BackgroundMapper(cfg)
     try:
         lane = LaneDetector(cfg.perception).detect(FramePacket(timestamp=0.0, frame_idx=0, image=GOOD))
